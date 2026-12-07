@@ -28,6 +28,7 @@ jobs:
       - name: Run race-checked tests
         run: |
           go test -race \
+            ./internal/antigravity \
             ./internal/awake \
             ./internal/calls \
             ./internal/contacts \

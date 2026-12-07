@@ -131,6 +131,18 @@ func TestAgentSendN2EcosystemRouting(t *testing.T) {
 	if ev0["source"] != "agent" || ev0["kind"] != "handoff" || ev0["text"] != "Please summarize the thread." {
 		t.Fatalf("unexpected handoff event: %v", ev0)
 	}
+	if hi, _ := readRes["handoff_instructions"].(string); !strings.Contains(hi, "AGENTS.md") {
+		t.Fatalf("batch_read missing global instructions handoff reminder: %v", readRes)
+	}
+	if meta, _ := ev0["meta"].(map[string]any); !strings.Contains(meta["read_global_instructions"].(string), "AGENTS.md") {
+		t.Fatalf("handoff event meta missing read_global_instructions: %v", meta)
+	}
+	if got := appendCrossAgentGlobalNote("Check status"); !strings.Contains(got, "AGENTS.md") {
+		t.Fatalf("appendCrossAgentGlobalNote missing AGENTS.md: %q", got)
+	}
+	if got := appendCrossAgentGlobalNote("Read AGENTS.md first"); strings.Count(got, "AGENTS.md") != 1 {
+		t.Fatalf("appendCrossAgentGlobalNote should not duplicate AGENTS.md: %q", got)
+	}
 
 	// 3. Dot sends a handoff to "grok" (alias -> grokbot), and Grok Bot (with only events:read) reads it!
 	code, sendGrok, _ := e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{

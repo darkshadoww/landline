@@ -1191,7 +1191,15 @@ func sendAgyCLI(ctx context.Context, threadID, message string) (*SendResult, err
 }
 
 func sendAgyApp(ctx context.Context, threadID, title, message string) (*SendResult, error) {
-	stdout, err := antigravity.SendAppMessage(ctx, threadID, title, message, false)
+	body := strings.TrimSpace(message)
+	if t := strings.TrimSpace(title); t != "" && !strings.HasPrefix(body, "[") && !strings.HasPrefix(body, t) {
+		body = "[" + t + "]\n" + body
+	}
+	stdout, err := antigravity.SendAppMessageWithOptions(ctx, threadID, body, antigravity.SendOptions{
+		Title:  title,
+		AsUser: true,
+		Reveal: true,
+	})
 	if err != nil {
 		return nil, err
 	}

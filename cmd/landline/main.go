@@ -263,6 +263,11 @@ func serve() {
 	cc := claudecode.Adapter{Addr: addr(), Timeout: 10 * time.Minute, Remote: true}
 	p.Adapters["claude-code"] = cc
 	p.Adapters["antigravity"] = antigravity.Adapter{Addr: addr(), Timeout: 10 * time.Minute}
+	if os.Getenv("LANDLINE_AGENT_HOME") == "" {
+		if selfBin, err := os.Executable(); err == nil && selfBin != "" {
+			_ = antigravity.RepairLegacyBridge(selfBin)
+		}
+	}
 	// The inbox session of the Claude app runs for as long as Landline runs: start it again now.
 	for _, ag := range s.Agents() {
 		if ag.Kind == "claude-code" && ag.Config["thread_id"] != "" {
@@ -1540,7 +1545,7 @@ func agyBridgeCmd(args []string) {
 			bad("%v", err)
 			os.Exit(1)
 		}
-		ok("registered landline-agy-bridge in ~/.gemini/config/config.json")
+		ok("registered landline-agy-bridge (sidecar.json + ~/.gemini/config/config.json)")
 		say("  Restart Antigravity once so it starts the sidecar.")
 	case "uninstall":
 		if err := antigravity.UninstallBridge(); err != nil {

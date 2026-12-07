@@ -24,6 +24,7 @@ step(){ print -- "== $1"; }
 step "build $VERSION"
 [[ -d dist ]] && rm -r dist
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources" bin
+rm -f bin/landline
 if [[ $MODE == --notarize || ${LANDLINE_UNIVERSAL:-0} == 1 ]]; then
   step "compile universal (arm64 + x86_64)"
   CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/landline-arm64 ./cmd/landline

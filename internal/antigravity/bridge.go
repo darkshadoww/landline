@@ -32,6 +32,9 @@ var reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 func isUUID(s string) bool { return reUUID.MatchString(s) }
 
 func userHome() string {
+	if h := os.Getenv("LANDLINE_AGENT_HOME"); h != "" {
+		return h
+	}
 	h, _ := os.UserHomeDir()
 	return h
 }
@@ -119,25 +122,40 @@ type BridgeStatus struct {
 	CanCreate    bool   `json:"can_create"`
 	URL          string `json:"url,omitempty"`
 	ConfigPath   string `json:"config_path"`
+	ManifestPath string `json:"manifest_path"`
 }
 
 func agyConfigPath() string {
 	return filepath.Join(userHome(), ".gemini", "config", "config.json")
 }
 
+func agySidecarDir() string {
+	return filepath.Join(userHome(), ".gemini", "config", "sidecars", LandlineSidecarName)
+}
+
+func agySidecarManifestPath() string {
+	return filepath.Join(agySidecarDir(), "sidecar.json")
+}
+
 // GetBridgeStatus returns the current status of the Antigravity Desktop App bridge.
 func GetBridgeStatus() BridgeStatus {
 	cfgPath := agyConfigPath()
+	manifestPath := agySidecarManifestPath()
 	st := BridgeStatus{
 		AppInstalled: pathExists(filepath.Join(userHome(), ".gemini", "antigravity")),
 		ConfigPath:   cfgPath,
+		ManifestPath: manifestPath,
 	}
 	if b, err := os.ReadFile(cfgPath); err == nil {
 		var cfg map[string]any
 		if json.Unmarshal(b, &cfg) == nil {
 			if sc, ok := cfg["sidecars"].(map[string]any); ok {
-				if _, has := sc[LandlineSidecarName]; has {
-					st.Registered = true
+				if raw, has := sc[LandlineSidecarName]; has {
+					if m, ok := raw.(map[string]any); ok {
+						if enabled, _ := m["enabled"].(bool); enabled && pathExists(manifestPath) {
+							st.Registered = true
+						}
+					}
 				}
 			}
 		}
@@ -150,9 +168,58 @@ func GetBridgeStatus() BridgeStatus {
 	return st
 }
 
-// InstallBridge registers `landline agy-bridge` as an Antigravity sidecar in ~/.gemini/config/config.json.
-// Existing sidecars and settings are preserved untouched; a backup is written once before modification.
+// RepairLegacyBridge upgrades an earlier config.json-only sidecar entry (missing sidecar.json) in place.
+func RepairLegacyBridge(selfBin string) error {
+	if selfBin == "" || pathExists(agySidecarManifestPath()) {
+		return nil
+	}
+	b, err := os.ReadFile(agyConfigPath())
+	if err != nil {
+		return nil
+	}
+	var cfg map[string]any
+	if json.Unmarshal(b, &cfg) != nil {
+		return nil
+	}
+	sc, _ := cfg["sidecars"].(map[string]any)
+	raw, has := sc[LandlineSidecarName]
+	if !has {
+		return nil
+	}
+	m, _ := raw.(map[string]any)
+	if enabled, _ := m["enabled"].(bool); !enabled {
+		return nil
+	}
+	return InstallBridge(selfBin)
+}
+
+// InstallBridge writes the Antigravity sidecar manifest (~/.gemini/config/sidecars/landline-agy-bridge/sidecar.json)
+// and enables `landline-agy-bridge` in ~/.gemini/config/config.json.
+// Existing sidecars and settings are preserved untouched; a backup of config.json is written once before modification.
 func InstallBridge(selfBin string) error {
+	manifestPath := agySidecarManifestPath()
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+		return err
+	}
+	manifest := map[string]any{
+		"display_name":   "Landline Bridge",
+		"description":    "Local authenticated HTTP bridge so Landline creates, reveals, and wakes Antigravity Desktop App conversations in your sidebar.",
+		"command":        selfBin,
+		"args":           []string{"agy-bridge"},
+		"restart_policy": "always",
+	}
+	mb, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	mtmp := manifestPath + ".landline-tmp"
+	if err := os.WriteFile(mtmp, append(mb, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(mtmp, manifestPath); err != nil {
+		return err
+	}
+
 	cfgPath := agyConfigPath()
 	cfg := map[string]any{}
 	var orig []byte
@@ -166,11 +233,14 @@ func InstallBridge(selfBin string) error {
 	if sidecars == nil {
 		sidecars = map[string]any{}
 	}
-	sidecars[LandlineSidecarName] = map[string]any{
-		"enabled": true,
-		"command": selfBin,
-		"args":    []string{"agy-bridge"},
+	entry, _ := sidecars[LandlineSidecarName].(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
 	}
+	delete(entry, "command")
+	delete(entry, "args")
+	entry["enabled"] = true
+	sidecars[LandlineSidecarName] = entry
 	cfg["sidecars"] = sidecars
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
 		return err
@@ -192,8 +262,9 @@ func InstallBridge(selfBin string) error {
 	return os.Rename(tmp, cfgPath)
 }
 
-// UninstallBridge removes Landline's sidecar entry from ~/.gemini/config/config.json.
+// UninstallBridge removes Landline's sidecar entry from ~/.gemini/config/config.json and deletes its sidecar.json folder.
 func UninstallBridge() error {
+	_ = os.RemoveAll(agySidecarDir())
 	cfgPath := agyConfigPath()
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -326,8 +397,26 @@ func ArchiveAppConversation(ctx context.Context, convID string) error {
 	return nil
 }
 
+// SendOptions controls how a message is delivered to an Antigravity Desktop App conversation.
+type SendOptions struct {
+	Title  string
+	AsUser bool
+	Reveal bool
+	Pin    bool
+}
+
 // SendAppMessage delivers a message to an existing Antigravity Desktop App conversation via the sidecar bridge.
 func SendAppMessage(ctx context.Context, convID, title, message string, asUser bool) (string, error) {
+	return SendAppMessageWithOptions(ctx, convID, message, SendOptions{
+		Title:  title,
+		AsUser: asUser,
+		Reveal: true,
+	})
+}
+
+// SendAppMessageWithOptions delivers a message and optionally unarchives/pins the target conversation
+// so it surfaces automatically in the Antigravity Desktop App sidebar.
+func SendAppMessageWithOptions(ctx context.Context, convID, message string, opts SendOptions) (string, error) {
 	if !isUUID(convID) {
 		return "", fmt.Errorf("Antigravity conversation id must be a UUID")
 	}
@@ -335,6 +424,7 @@ func SendAppMessage(ctx context.Context, convID, title, message string, asUser b
 	if !ok {
 		return "", fmt.Errorf("Antigravity Desktop App bridge sidecar is not running. Enable it in Landline Settings (or run: landline agy-bridge install) and restart Antigravity")
 	}
+	title := strings.TrimSpace(opts.Title)
 	if title == "" {
 		title = "Landline update"
 	}
@@ -342,7 +432,9 @@ func SendAppMessage(ctx context.Context, convID, title, message string, asUser b
 		"conversationId": convID,
 		"title":          title,
 		"content":        message,
-		"asUser":         asUser,
+		"asUser":         opts.AsUser,
+		"reveal":         opts.Reveal,
+		"pin":            opts.Pin,
 	})
 	if err != nil {
 		return "", fmt.Errorf("Antigravity App bridge request failed: %w", err)
@@ -451,15 +543,54 @@ func ServeBridge() error {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		caps := []string{"send-message"}
 		if lsAddr != "" && csrfTok != "" {
-			caps = append(caps, "create-conversation", "get-conversation", "archive-conversation")
+			caps = append(caps, "create-conversation", "get-conversation", "update-conversation", "archive-conversation", "list-conversations")
 		}
 		writeJSON(w, 200, map[string]any{
 			"ok":           true,
 			"lsAddressSet": lsAddr != "",
 			"csrfSet":      csrfTok != "",
+			"projectId":    strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")),
 			"agentapi":     agentapiBin,
 			"capabilities": caps,
 		})
+	})
+
+	mux.HandleFunc("/conversations", func(w http.ResponseWriter, r *http.Request) {
+		if !authOK(r) {
+			writeJSON(w, 401, map[string]any{"ok": false, "error": "unauthorized"})
+			return
+		}
+		includeArchived := r.URL.Query().Get("include_archived") == "1" || strings.EqualFold(r.URL.Query().Get("include_archived"), "true")
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		items := []any{}
+		pageToken := ""
+		for len(items) < 200 {
+			body := map[string]any{"pageSize": min(100, 200-len(items)), "includeArchived": includeArchived}
+			if pageToken != "" {
+				body["pageToken"] = pageToken
+			}
+			code, rb, err := callLS(ctx, "ListConversations", body)
+			if err != nil || code >= 300 {
+				msg := string(rb)
+				if err != nil {
+					msg = err.Error()
+				}
+				writeJSON(w, 502, map[string]any{"ok": false, "error": strings.TrimSpace(msg)})
+				return
+			}
+			var page struct {
+				Conversations []any  `json:"conversations"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.Unmarshal(rb, &page)
+			items = append(items, page.Conversations...)
+			if page.NextPageToken == "" || len(page.Conversations) == 0 {
+				break
+			}
+			pageToken = page.NextPageToken
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "count": len(items), "conversations": items})
 	})
 
 	mux.HandleFunc("/create-conversation", func(w http.ResponseWriter, r *http.Request) {
@@ -468,10 +599,11 @@ func ServeBridge() error {
 			return
 		}
 		var req struct {
-			Title  string `json:"title"`
-			Prompt string `json:"prompt"`
-			Model  string `json:"model"`
-			Pinned bool   `json:"pinned"`
+			Title     string `json:"title"`
+			Prompt    string `json:"prompt"`
+			Model     string `json:"model"`
+			ProjectID string `json:"projectId"`
+			Pinned    bool   `json:"pinned"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid_json"})
@@ -483,6 +615,13 @@ func ServeBridge() error {
 		}
 		if strings.TrimSpace(req.Model) != "" {
 			body["model"] = strings.TrimSpace(req.Model)
+		}
+		pid := strings.TrimSpace(req.ProjectID)
+		if pid == "" {
+			pid = strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
+		}
+		if pid != "" {
+			body["projectId"] = pid
 		}
 		if strings.TrimSpace(req.Prompt) != "" {
 			body["prompt"] = []map[string]any{{"text": strings.TrimSpace(req.Prompt)}}
@@ -509,16 +648,18 @@ func ServeBridge() error {
 			writeJSON(w, 502, map[string]any{"ok": false, "error": "CreateConversation returned no conversation id"})
 			return
 		}
+		// Always ensure newly created conversations are unarchived and visible in the Antigravity sidebar.
+		ann := map[string]any{"archived": false}
 		if req.Pinned {
-			ann := map[string]any{"pinned": true}
-			if strings.TrimSpace(req.Title) != "" {
-				ann["title"] = strings.TrimSpace(req.Title)
-			}
-			_, _, _ = callLS(ctx, "UpdateConversation", map[string]any{
-				"conversationId": cid,
-				"annotations":    ann,
-			})
+			ann["pinned"] = true
 		}
+		if strings.TrimSpace(req.Title) != "" {
+			ann["title"] = strings.TrimSpace(req.Title)
+		}
+		_, _, _ = callLS(ctx, "UpdateConversation", map[string]any{
+			"conversationId": cid,
+			"annotations":    ann,
+		})
 		writeJSON(w, 200, map[string]any{"ok": true, "conversationId": cid})
 	})
 
@@ -589,6 +730,8 @@ func ServeBridge() error {
 			Title          string `json:"title"`
 			Content        string `json:"content"`
 			AsUser         bool   `json:"asUser"`
+			Reveal         *bool  `json:"reveal"`
+			Pin            bool   `json:"pin"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid_json"})
@@ -598,6 +741,22 @@ func ServeBridge() error {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "valid conversationId and content are required"})
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		shouldReveal := req.Reveal == nil || *req.Reveal
+		if lsAddr != "" && csrfTok != "" && (shouldReveal || req.Pin) {
+			ann := map[string]any{"archived": false}
+			if req.Pin {
+				ann["pinned"] = true
+				if strings.TrimSpace(req.Title) != "" {
+					ann["title"] = strings.TrimSpace(req.Title)
+				}
+			}
+			_, _, _ = callLS(ctx, "UpdateConversation", map[string]any{
+				"conversationId": req.ConversationID,
+				"annotations":    ann,
+			})
+		}
 		args := []string{"send-message"}
 		if req.AsUser {
 			args = append(args, "--as-user")
@@ -605,8 +764,6 @@ func ServeBridge() error {
 			args = append(args, "--title="+strings.TrimSpace(req.Title))
 		}
 		args = append(args, req.ConversationID, strings.TrimSpace(req.Content))
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
 		cmd := exec.CommandContext(ctx, agentapiBin, args...)
 		cmd.Stdin = nil
 		var stdout, stderr bytes.Buffer

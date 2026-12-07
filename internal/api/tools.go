@@ -674,8 +674,15 @@ func (s *Server) baseTools() []toolBase {
 				if s.OnBatchRead != nil {
 					s.OnBatchRead(a.ID, b.ID)
 				}
-				return map[string]any{"batch_id": b.ID, "mode": b.Mode, "state": b.State, "events": out, "events_acked": len(acks),
-					"then": "call batch_ack when you have handled these; pass seq to batch_ack for each event when they need different outcomes"}, nil
+				resp := map[string]any{"batch_id": b.ID, "mode": b.Mode, "state": b.State, "events": out, "events_acked": len(acks),
+					"then": "call batch_ack when you have handled these; pass seq to batch_ack for each event when they need different outcomes"}
+				for _, ev := range out {
+					if ev.Source == "agent" && ev.Kind == "handoff" {
+						resp["handoff_instructions"] = crossAgentGlobalInstructionsNote
+						break
+					}
+				}
+				return resp, nil
 			}},
 		{"batch_ack", "Record what you did with a batch. Always call it last. With batch_id only, the outcome is for the whole batch. With seq or event_id, the outcome is for that one event (use this when events need different outcomes); the batch closes by itself when every event has an outcome. outcome is one of: " + outcomes + ".",
 			obj(map[string]any{"batch_id": str("The batch id. Not needed with seq or event_id"), "seq": num("Optional: the seq of one event"), "event_id": str("Optional: the id of one event"),
@@ -916,7 +923,8 @@ func (s *Server) baseTools() []toolBase {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 				defer cancel()
-				res, err := threads.Send(ctx, harness, tid, asStr(args["title"]), asStr(args["message"]))
+				msg := appendCrossAgentGlobalNote(asStr(args["message"]))
+				res, err := threads.Send(ctx, harness, tid, asStr(args["title"]), msg)
 				s.S.Log(map[bool]string{true: "info", false: "warn"}[err == nil], "route", "routed update to local thread",
 					map[string]any{"agent": a.ID, "harness": harness, "thread_id": tid, "ok": err == nil})
 				if err != nil {
@@ -1209,6 +1217,19 @@ func (s *Server) resolveTargetAgent(raw string) *store.Agent {
 	return nil
 }
 
+const crossAgentGlobalInstructionsNote = "Before acting on this cross-agent handoff, read and follow the user's global instruction files (AGENTS.md, GEMINI.md, CLAUDE.md) and relevant installed skills (such as credential, browser, or messaging workflows)."
+
+func appendCrossAgentGlobalNote(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return trimmed
+	}
+	if strings.Contains(trimmed, "AGENTS.md") || strings.Contains(trimmed, "GEMINI.md") || strings.Contains(trimmed, "CLAUDE.md") {
+		return trimmed
+	}
+	return trimmed + "\n\nNote: " + crossAgentGlobalInstructionsNote
+}
+
 func (s *Server) agentSendHandoff(caller *store.Agent, args map[string]any) (any, error) {
 	if s.S.Get("paused") == "1" {
 		return nil, &apiErr{503, "paused", "Landline is paused by its owner", "resume Landline first", true}
@@ -1238,11 +1259,12 @@ func (s *Server) agentSendHandoff(caller *store.Agent, args map[string]any) (any
 	replyThread := strings.TrimSpace(asStr(args["reply_thread_id"]))
 
 	meta := map[string]string{
-		"handoff":        "1",
-		"from_agent":     fromID,
-		"from_name":      fromName,
-		"to_agent":       target.ID,
-		"reply_agent_id": replyAgent,
+		"handoff":                  "1",
+		"from_agent":               fromID,
+		"from_name":                fromName,
+		"to_agent":                 target.ID,
+		"reply_agent_id":           replyAgent,
+		"read_global_instructions": crossAgentGlobalInstructionsNote,
 	}
 	if replyHarness != "" {
 		meta["reply_harness"] = replyHarness
