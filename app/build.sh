@@ -80,14 +80,16 @@ codesign --verify --deep --strict --verbose=2 "$OUT"
 codesign -dv --verbose=2 "$OUT" 2>&1 | grep -E "Authority=Developer ID|TeamIdentifier|flags|Timestamp"
 
 if [[ $MODE == --notarize ]]; then
+  NOTARY_ARGS=(--keychain-profile "$PROFILE" --wait --timeout 20m)
+  [[ -n "${LANDLINE_NOTARY_KEYCHAIN:-}" ]] && NOTARY_ARGS+=(--keychain "$LANDLINE_NOTARY_KEYCHAIN")
   step "notarize the app (Apple checks it; this takes a few minutes)"
   ditto -c -k --keepParent "$OUT" dist/Landline.zip
-  xcrun notarytool submit dist/Landline.zip --keychain-profile "$PROFILE" --wait --timeout 20m
+  xcrun notarytool submit dist/Landline.zip "${NOTARY_ARGS[@]}"
   xcrun stapler staple "$OUT"
   xcrun stapler validate "$OUT"
   step "notarize the CLI"
   ditto -c -k bin/landline dist/landline-cli.zip
-  xcrun notarytool submit dist/landline-cli.zip --keychain-profile "$PROFILE" --wait --timeout 20m
+  xcrun notarytool submit dist/landline-cli.zip "${NOTARY_ARGS[@]}"
   step "Gatekeeper (app)"
   spctl --assess --type execute --verbose=4 "$OUT"
   ditto -c -k --keepParent "$OUT" "dist/Landline-$VERSION.zip"   # the stapled app, ready to hand out
@@ -102,7 +104,7 @@ if [[ $MODE == --notarize ]]; then
   hdiutil create -volname "Landline" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
   rm -rf "$DMG_STAGE"
   codesign --force --timestamp --sign "$IDENTITY" "$DMG_OUT"
-  xcrun notarytool submit "$DMG_OUT" --keychain-profile "$PROFILE" --wait --timeout 20m
+  xcrun notarytool submit "$DMG_OUT" "${NOTARY_ARGS[@]}"
   xcrun stapler staple "$DMG_OUT"
   xcrun stapler validate "$DMG_OUT"
   spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_OUT"

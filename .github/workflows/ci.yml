@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build all Go packages
+        run: go build ./...
+
+      - name: Compile macOS Swift app
+        run: swiftc -O -o "$RUNNER_TEMP/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+
+      - name: Run race-checked tests
+        run: |
+          go test -race \
+            ./internal/awake \
+            ./internal/calls \
+            ./internal/contacts \
+            ./internal/core \
+            ./internal/emailwake \
+            ./internal/fire \
+            ./internal/gmailapi \
+            ./internal/hookagent \
+            ./internal/imsg \
+            ./internal/ingress \
+            ./internal/osx \
+            ./internal/store \
+            ./internal/wa \
+            ./internal/webhook
+          go test -race -run 'TestAddDots|TestAgentSend|TestMacPermissions|TestMacEndpoints|TestRetention|TestMacPower' ./internal/api

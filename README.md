@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/darkshadoww/landline/releases/latest"><strong>Download for Mac (.dmg)</strong></a> ·
+  <a href="https://github.com/darkshadoww/landline/releases/latest/download/Landline.dmg"><strong>Download for Mac (.dmg)</strong></a> ·
   <a href="#demo">Watch Demo</a> ·
   <a href="#support-matrix">Support Matrix</a> ·
   <a href="#quick-setup">Quick Setup</a> ·
@@ -117,7 +117,7 @@ Your AI apps can write code, plan trips, and research anything — but they cann
 
 ### 1. Download & Install (Recommended — 2 minutes)
 
-1. **[Download Landline for Mac (`Landline-0.2.0.dmg`)](https://github.com/darkshadoww/landline/releases/latest)** — Universal binary (Apple Silicon + Intel), signed and notarized by Apple.
+1. **[Download Landline for Mac (`Landline.dmg`)](https://github.com/darkshadoww/landline/releases/latest/download/Landline.dmg)** ([all releases](https://github.com/darkshadoww/landline/releases)) — Universal binary (Apple Silicon + Intel), automatically signed and notarized by Apple on every release.
 2. Open the DMG and drag **Landline.app** into **Applications**.
 3. Open **Landline** from Applications.
 

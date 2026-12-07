@@ -1,0 +1,145 @@
+name: Release Signed & Notarized macOS App
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/**"
+      - "internal/**"
+      - "app/**"
+      - "web/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    name: Build, Sign & Notarize Universal DMG
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify signing secrets are configured
+        env:
+          HAS_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
+          HAS_KEY: ${{ secrets.APPLE_ASC_KEY_P8_BASE64 != '' }}
+          HAS_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID != '' }}
+          HAS_ISSUER: ${{ secrets.APPLE_ASC_ISSUER_ID != '' }}
+        run: |
+          if [[ "$HAS_CERT" != "true" || "$HAS_KEY" != "true" || "$HAS_KEY_ID" != "true" || "$HAS_ISSUER" != "true" ]]; then
+            echo "::error::Missing Apple signing/notarization secrets (APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD, APPLE_ASC_KEY_P8_BASE64, APPLE_ASC_KEY_ID, APPLE_ASC_ISSUER_ID)."
+            exit 1
+          fi
+
+      - name: Import Developer ID certificate and configure notarytool
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ASC_KEY_P8_BASE64: ${{ secrets.APPLE_ASC_KEY_P8_BASE64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/landline-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/devid.p12"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+
+          printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$APPLE_ASC_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          chmod 600 "$CERT_PATH" "$ASC_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -s "$KEYCHAIN_PATH"
+
+          xcrun notarytool store-credentials "landline-notary" \
+            --key "$ASC_KEY_PATH" \
+            --key-id "$APPLE_ASC_KEY_ID" \
+            --issuer "$APPLE_ASC_ISSUER_ID" \
+            --keychain "$KEYCHAIN_PATH"
+
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "LANDLINE_NOTARY_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          rm -f "$CERT_PATH" "$ASC_KEY_PATH"
+
+      - name: Build, sign, notarize, and package Universal DMG
+        env:
+          LANDLINE_NOTARY_PROFILE: landline-notary
+        run: |
+          set -euo pipefail
+          zsh app/build.sh --notarize
+          VERSION=$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/api/api.go)
+          cp "dist/Landline-$VERSION.dmg" "dist/Landline.dmg"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES=$(cat <<EOF
+          Real-time personal data and connectivity for all your AI apps.
+
+          Automatically built, signed with Developer ID, and notarized by Apple from commit \`${SHORT_SHA}\`.
+
+          ### Install on macOS (Apple Silicon & Intel, macOS 13+)
+          1. Download **Landline.dmg** (or **Landline-${VERSION}.dmg**) below.
+          2. Open the DMG and drag **Landline.app** into **Applications**.
+          3. Open **Landline** and follow the guided tabs (Permissions → Sources → Agents → Rules).
+
+          ### SHA-256 Checksums
+          \`\`\`
+          $(cat dist/SHA256SUMS)
+          \`\`\`
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/Landline.dmg" \
+              "dist/Landline-${VERSION}.dmg" \
+              "dist/Landline-${VERSION}.zip" \
+              "dist/landline-cli.zip" \
+              "dist/SHA256SUMS" \
+              --clobber
+            gh release edit "$TAG" --title "Landline ${TAG}" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" \
+              "dist/Landline.dmg" \
+              "dist/Landline-${VERSION}.dmg" \
+              "dist/Landline-${VERSION}.zip" \
+              "dist/landline-cli.zip" \
+              "dist/SHA256SUMS" \
+              --title "Landline ${TAG}" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Clean up temporary keychain
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/devid.p12" "$RUNNER_TEMP/AuthKey.p8"
