@@ -24,9 +24,23 @@ step(){ print -- "== $1"; }
 step "build $VERSION"
 [[ -d dist ]] && rm -r dist
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources" bin
-go build -trimpath -ldflags "-s -w" -o bin/landline ./cmd/landline
-cp bin/landline "$OUT/Contents/MacOS/landline"
-swiftc -O -o "$OUT/Contents/MacOS/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+if [[ $MODE == --notarize || ${LANDLINE_UNIVERSAL:-0} == 1 ]]; then
+  step "compile universal (arm64 + x86_64)"
+  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/landline-arm64 ./cmd/landline
+  CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" go build -trimpath -ldflags "-s -w" -o dist/landline-amd64 ./cmd/landline
+  lipo -create -output bin/landline dist/landline-arm64 dist/landline-amd64
+  rm -f dist/landline-arm64 dist/landline-amd64
+  cp bin/landline "$OUT/Contents/MacOS/landline"
+  swiftc -O -target arm64-apple-macos13.0 -o dist/LandlineApp-arm64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+  swiftc -O -target x86_64-apple-macos13.0 -o dist/LandlineApp-amd64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+  lipo -create -output "$OUT/Contents/MacOS/LandlineApp" dist/LandlineApp-arm64 dist/LandlineApp-amd64
+  rm -f dist/LandlineApp-arm64 dist/LandlineApp-amd64
+  lipo -info bin/landline "$OUT/Contents/MacOS/LandlineApp"
+else
+  go build -trimpath -ldflags "-s -w" -o bin/landline ./cmd/landline
+  cp bin/landline "$OUT/Contents/MacOS/landline"
+  swiftc -O -o "$OUT/Contents/MacOS/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+fi
 cat > "$OUT/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -74,9 +88,25 @@ if [[ $MODE == --notarize ]]; then
   step "notarize the CLI"
   ditto -c -k bin/landline dist/landline-cli.zip
   xcrun notarytool submit dist/landline-cli.zip --keychain-profile "$PROFILE" --wait --timeout 20m
-  step "Gatekeeper"
+  step "Gatekeeper (app)"
   spctl --assess --type execute --verbose=4 "$OUT"
   ditto -c -k --keepParent "$OUT" "dist/Landline-$VERSION.zip"   # the stapled app, ready to hand out
-  shasum -a 256 "dist/Landline-$VERSION.zip" dist/landline-cli.zip | tee dist/SHA256SUMS
+
+  step "package, sign, and notarize DMG"
+  DMG_STAGE=dist/dmg-stage
+  DMG_OUT="dist/Landline-$VERSION.dmg"
+  rm -rf "$DMG_STAGE" "$DMG_OUT"
+  mkdir -p "$DMG_STAGE"
+  ditto "$OUT" "$DMG_STAGE/Landline.app"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  hdiutil create -volname "Landline" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+  rm -rf "$DMG_STAGE"
+  codesign --force --timestamp --sign "$IDENTITY" "$DMG_OUT"
+  xcrun notarytool submit "$DMG_OUT" --keychain-profile "$PROFILE" --wait --timeout 20m
+  xcrun stapler staple "$DMG_OUT"
+  xcrun stapler validate "$DMG_OUT"
+  spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_OUT"
+
+  shasum -a 256 "$DMG_OUT" "dist/Landline-$VERSION.zip" dist/landline-cli.zip | tee dist/SHA256SUMS
 fi
 print "built $OUT"

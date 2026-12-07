@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/darkshadoww/landline/releases/latest"><strong>Download for Mac (.dmg)</strong></a> ·
   <a href="#demo">Watch Demo</a> ·
   <a href="#support-matrix">Support Matrix</a> ·
   <a href="#quick-setup">Quick Setup</a> ·
@@ -112,45 +113,42 @@ Your AI apps can write code, plan trips, and research anything — but they cann
 
 ## Quick Setup
 
-**Requirements:** macOS 13+ (Ventura or newer) and Go 1.22+.
+**Requirements:** macOS 13+ (Apple Silicon or Intel). No Go toolchain, no Terminal, and no Apple Developer account required.
 
-### Preferred Method: Mac App (Recommended)
+### 1. Download & Install (Recommended — 2 minutes)
 
-The Mac app includes the menu-bar icon, local dashboard (`http://127.0.0.1:47600`), guided drag-and-drop macOS permissions window, and automatic background startup.
+1. **[Download Landline for Mac (`Landline-0.2.0.dmg`)](https://github.com/darkshadoww/landline/releases/latest)** — Universal binary (Apple Silicon + Intel), signed and notarized by Apple.
+2. Open the DMG and drag **Landline.app** into **Applications**.
+3. Open **Landline** from Applications.
 
-```bash
-git clone https://github.com/darkshadoww/landline.git
-cd landline
+### 2. Finish Setup in the App
 
-# Build the Mac app (use --adhoc if you do not have an Apple Developer ID)
-zsh app/build.sh --adhoc
-
-# Move to /Applications and open
-cp -R dist/Landline.app /Applications/Landline.app
-open /Applications/Landline.app
-```
-
-> **Tip (keeping Full Disk Access across rebuilds):** If you have an Apple Developer ID certificate in Keychain, run `zsh app/build.sh` (without `--adhoc`) or set `LANDLINE_SIGN_IDENTITY`. macOS ties Full Disk Access to your signing identity instead of the binary hash, so you never have to re-grant permissions after updates.
-
-Once Landline opens, follow the four tabs in order:
+Follow the four tabs in the Landline window:
 
 1. **Permissions:** Drag `Landline.app` into **System Settings → Privacy & Security → Full Disk Access**, grant **Contacts**, enable **Start at login**, and optionally allow **Automation (Messages)** if you want agents to send texts.
-2. **Sources:** Verify iMessage/Calls/Contacts are green, connect **Gmail API** (recommended) or **IMAP**, and optionally link **WhatsApp**.
-3. **Agents:** Click any local agent (**Claude Code**, **Codex**, **Antigravity**) for 1-click instant wake setup. For cloud agents (**OpenAI Dots**, **Grok Bot**, **Muse**, **ChatGPT**, **Claude.ai**), turn on **Public address** (Tailscale Funnel recommended) and follow the guided prompt.
-4. **Rules:** Choose your mode (**Notify only**, **Assist**, or **Act automatically**), edit `INSTRUCTIONS.md`, and optionally enable the **Noise filter**.
+2. **Sources:** Verify iMessage, Calls, and Contacts are green. Connect **Gmail API** (recommended) or **IMAP**, and optionally link **WhatsApp**.
+3. **Agents:** Click any Mac agent (**Claude Code**, **Codex**, **Antigravity**) for 1-click instant wake setup. For cloud agents (**OpenAI Dots**, **Grok Bot**, **Muse**, **ChatGPT**, **Claude.ai**), turn on **Public address** (Tailscale Funnel recommended) and paste the setup prompt.
+4. **Rules:** Pick your mode (**Notify only**, **Assist**, or **Act automatically**), edit your plain-text rules, and optionally turn on the **Noise filter**.
 
-### Alternative: CLI-Only Setup
+<details>
+<summary><strong>Prefer the CLI or building from source? (Developers)</strong></summary>
 
-If you prefer the terminal or a headless Mac mini:
+Requires Go 1.22+ and Xcode Command Line Tools on macOS 13+:
 
 ```bash
 git clone https://github.com/darkshadoww/landline.git
 cd landline
+
+# Build and launch the CLI directly
 go build -o bin/landline ./cmd/landline
 ./bin/landline setup
+
+# Or build a local Mac app bundle
+zsh app/build.sh --adhoc
+open dist/Landline.app
 ```
 
-`landline setup` checks your Mac, starts the local service, verifies real reads on each source, sets up email and your first agent, and runs an end-to-end wake test.
+</details>
 
 ### Gmail API vs. IMAP
 
