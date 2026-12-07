@@ -1,0 +1,238 @@
+<h1 align="center">Landline.</h1>
+
+<p align="center"><strong>Real-time personal data and connectivity for all your AI apps.</strong></p>
+
+<p align="center">
+  Open source (MIT) · Runs locally on macOS · Per-app permissions · Your own rules
+</p>
+
+<p align="center">
+  <a href="#demo">Watch Demo</a> ·
+  <a href="#support-matrix">Support Matrix</a> ·
+  <a href="#quick-setup">Quick Setup</a> ·
+  <a href="#security-and-privacy">Security</a> ·
+  <a href="#reporting-issues">Report an Issue</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+---
+
+## Demo
+
+<!-- LAUNCH_VIDEO_START -->
+<p align="center">
+  <a href="https://github.com/darkshadoww/landline/raw/main/docs/assets/landline-launch.mp4">
+    <img src="./docs/assets/landline-launch-poster.png" alt="Landline launch video" width="100%" />
+  </a>
+  <br />
+  <a href="https://github.com/darkshadoww/landline/raw/main/docs/assets/landline-launch.mp4"><strong>Watch the 66-second launch video (MP4)</strong></a>
+</p>
+<!-- LAUNCH_VIDEO_END -->
+
+---
+
+## Why Landline?
+
+Your AI apps can write code, plan trips, and research anything — but they cannot see your texts, WhatsApp messages, missed calls, voicemails, or emails in real time. They cannot reply for you safely, and your different AI apps cannot talk to each other.
+
+**Landline fixes that on your Mac:**
+
+- **Real-time wakes, not timers.** When an important text, WhatsApp message, call, or email arrives, Landline wakes the AI app you chose in seconds.
+- **One place for every channel.** iMessage, SMS/RCS, WhatsApp, Contacts, Call History, Voicemail, Gmail/Workspace, and IMAP behind one consistent MCP and REST interface.
+- **Smart spam filtering.** An optional lightweight decision model screens out login codes, promos, reactions, and group chatter before waking your main agent — and can safely auto-archive junk mail (`Send`, `Skip`, or `Skip + Archive`).
+- **Cross-agent handoffs ($N^2$ routing).** Any connected AI app (local or cloud) can discover your other connected AI apps (`agents_list`), hand off tasks (`agent_send`), or route updates into the exact project thread on your Mac (`threads_search` + `thread_send`).
+- **Per-app permissions and your own rules.** Every AI app gets its own OAuth/scoped token and Read/Send switches. Sending is **off by default** and requires your approval on the Mac. Behavior is controlled by plain-text rules (`INSTRUCTIONS.md` and `LEARNINGS.md`) in **Notify only**, **Assist**, or **Act automatically** mode.
+- **100% local and open source.** Landline runs on your Mac with zero cloud servers operated by us. Secrets stay in the macOS Keychain.
+
+```
+  iMessage / SMS / RCS ─┐                               ┌─ Instant wake (local) ──▶ Claude Code, Codex, Antigravity
+  WhatsApp ─────────────┤     ┌───────────────────┐     ├─ Local MCP (stdio) ─────▶ Claude Desktop, custom local apps
+  Contacts ─────────────┼────▶│  Landline (Mac)   │─────┼─ Cloud wake + MCP ──────▶ OpenAI Dots, Grok Bot, Muse, Claude.ai
+  Calls & Voicemail ────┤     │ filter · batch    │     ├─ Web OAuth MCP ─────────▶ ChatGPT, Gemini, Grok
+  Gmail API / IMAP ─────┘     │ route · permissions│    └─ Cross-agent handoffs ──▶ Any agent <-> any agent / project thread
+                              └───────────────────┘
+```
+
+---
+
+## Support Matrix
+
+### 1. Personal Channels & Sources
+
+| Channel / Source | Status | Read & Search | Real-Time Events | Send (Opt-In) | Notes |
+| --- | --- | :---: | :---: | :---: | --- |
+| **iMessage / SMS / RCS** (macOS Messages) | ✅ Supported | ✅ | ✅ (<1s WAL watch) | ✅ (with approval) | Requires macOS Full Disk Access (read) + Automation (send) |
+| **Contacts** (macOS Address Book) | ✅ Supported | ✅ | — | ✅ Create contact (approval) | Resolves phone numbers and emails to real names |
+| **Call History & Voicemail** (macOS) | ✅ Supported | ✅ | ✅ | — | Local read of macOS call history and voicemail store |
+| **Gmail & Google Workspace** (Gmail API) | ✅ Supported | ✅ | ✅ (Push & Pull) | ✅ + Labels & Auto-Archive | Recommended email mode; 3-state filter (`Send` / `Skip` / `Skip + Archive`), triage labels (`✅ <Agent>`, `⚠️ Action`) |
+| **Email via IMAP / SMTP** (iCloud, Fastmail, etc.) | ✅ Supported | ✅ | ✅ (IMAP IDLE) | ✅ (SMTP) | Works with any IMAP/SMTP provider or Google OAuth |
+| **WhatsApp** (Linked Device) | ✅ Supported | ✅ | ✅ | ✅ (with approval) | Optional; uses an unofficial linked-device client (off by default) |
+| **Custom Local Events** (`landline events publish`) | ✅ Supported | ✅ | ✅ | — | Pipe any local script, webhook, or sensor into Landline |
+| **Apple Calendar & Reminders** | 🗓️ Planned | — | — | — | Native macOS EventKit read/schedule events |
+| **Slack / Discord / Telegram / Signal** | 🗓️ Planned | — | — | — | Community contributions welcome |
+| **Windows & Linux** | 🗓️ Planned | — | — | — | macOS 13+ only today (iMessage/Calls/Contacts are macOS-native) |
+
+### 2. AI Agents & Apps
+
+#### Local AI Apps (on your Mac — no tunnel needed)
+
+| Agent / App | Status | Setup | Real-Time Wake | Cross-Agent Handoffs (`agent_send`) | Project Thread Routing (`thread_send`) |
+| --- | --- | --- | :---: | :---: | :---: |
+| **Claude Code** | ✅ Supported | 1-click in dashboard | ✅ Instant wake | ✅ Send & receive | ✅ Read & route |
+| **Codex (ChatGPT Mac app / CLI)** | ✅ Supported | 1-click in dashboard | ✅ Instant wake | ✅ Send & receive | ✅ Read & route |
+| **Antigravity** | ✅ Supported | 1-click in dashboard | ✅ Instant wake | ✅ Send & receive | ✅ Read & route |
+| **Claude Desktop** | ✅ Supported | Auto MCP config | Pull (when you ask) | ✅ Send | — |
+| **OpenClaw / Hermes / Local Hooks** | ✅ Supported | Hook URL + token | ✅ `/hooks/agent` | ✅ Send & receive | — |
+| **Gemini CLI** | 🟡 Partial / 🗓️ Wake Planned | MCP install supported | 🗓️ Planned | ✅ Send | 🗓️ Planned |
+| **Cursor (local threads / background agents)** | 🗓️ Planned | — | 🗓️ Planned | 🗓️ Planned | 🗓️ Planned |
+| **Windsurf / Cline / Zed / Goose** | 🗓️ Planned | Local MCP stdio works today | 🗓️ Planned | — | 🗓️ Planned |
+
+#### Cloud & Web AI Apps (uses your own Tailscale, Cloudflare, or ngrok tunnel)
+
+| Agent / App | Status | Connection | Real-Time Wake | Cross-Agent Handoffs (`agent_send`) | Notes |
+| --- | --- | --- | :---: | :---: | --- |
+| **ChatGPT (OpenAI Dots)** | ✅ Supported | OAuth MCP | ✅ (~20s, zero Gmail clutter) | ✅ Send & receive | Single-account Gmail doorbell inserted archived and auto-trashed after `batch_read` |
+| **xAI Grok Bot** | ✅ Supported | MCP + Bearer token | ✅ Signed webhook | ✅ Send & receive | Verified live end to end |
+| **Muse** | ✅ Supported | MCP / REST + Bearer token | ✅ Metadata-only email wake | ✅ Send & receive | Verified live end to end |
+| **Claude.ai (Web & Cloud Routines)** | ✅ Supported | OAuth MCP | ✅ Routine `/fire` (30/hr) | ✅ Send & receive | — |
+| **ChatGPT (Web)** | ✅ Supported | OAuth MCP | Pull (when you ask) | ✅ Send | Checks `batches_pending` on demand |
+| **Gemini (Web, Developer Mode)** | ✅ Supported | OAuth MCP | Pull (when you ask) | ✅ Send | Checks `batches_pending` on demand |
+| **Grok (Web)** | ✅ Supported | OAuth MCP | Pull (when you ask) | ✅ Send | Checks `batches_pending` on demand |
+| **Custom MCP / Standard Webhooks** | ✅ Supported | MCP + Signed Webhooks | ✅ Signed POST | ✅ Send & receive | Connect your own agent or automation |
+| **Perplexity / Notion AI / Linear Agents** | 🗓️ Planned | — | 🗓️ Planned | 🗓️ Planned | Tracking platform MCP + event support |
+| **Native MCP Server-Initiated Push** | 🗓️ Planned | — | 🗓️ Planned | — | Landline implements `events/subscribe`; waiting on broad client support |
+
+### 3. Noise Filter & Power Management
+
+- **Noise filter providers (optional, bring your own key):** Jev (TypeSafe), Gemini Decisions (Google), Clef (Cloudflare Workers AI), OpenAI, Anthropic, or any local CLI command. Includes daily USD spend caps and a simulation view before turning on auto-archive.
+- **Keep Mac Awake (Settings):** Optional battery-safe wake manager (`caffeinate -i -m -s`) with adjustable battery safety floor (`5%–80%`), fixed-duration unplugged fallback timer (`5–480 min`) if battery percentage cannot be read, and optional closed-lid wake (`pmset disablesleep`, one-time admin authorization) that automatically re-enables sleep at your battery floor.
+- **Automatic cleanup:** Prunes old events, acked batches, and completed sends after 90 days (configurable in Settings).
+
+---
+
+## Quick Setup
+
+**Requirements:** macOS 13+ (Ventura or newer) and Go 1.22+.
+
+### Preferred Method: Mac App (Recommended)
+
+The Mac app includes the menu-bar icon, local dashboard (`http://127.0.0.1:47600`), guided drag-and-drop macOS permissions window, and automatic background startup.
+
+```bash
+git clone https://github.com/darkshadoww/landline.git
+cd landline
+
+# Build the Mac app (use --adhoc if you do not have an Apple Developer ID)
+zsh app/build.sh --adhoc
+
+# Move to /Applications and open
+cp -R dist/Landline.app /Applications/Landline.app
+open /Applications/Landline.app
+```
+
+> **Tip (keeping Full Disk Access across rebuilds):** If you have an Apple Developer ID certificate in Keychain, run `zsh app/build.sh` (without `--adhoc`) or set `LANDLINE_SIGN_IDENTITY`. macOS ties Full Disk Access to your signing identity instead of the binary hash, so you never have to re-grant permissions after updates.
+
+Once Landline opens, follow the four tabs in order:
+
+1. **Permissions:** Drag `Landline.app` into **System Settings → Privacy & Security → Full Disk Access**, grant **Contacts**, enable **Start at login**, and optionally allow **Automation (Messages)** if you want agents to send texts.
+2. **Sources:** Verify iMessage/Calls/Contacts are green, connect **Gmail API** (recommended) or **IMAP**, and optionally link **WhatsApp**.
+3. **Agents:** Click any local agent (**Claude Code**, **Codex**, **Antigravity**) for 1-click instant wake setup. For cloud agents (**OpenAI Dots**, **Grok Bot**, **Muse**, **ChatGPT**, **Claude.ai**), turn on **Public address** (Tailscale Funnel recommended) and follow the guided prompt.
+4. **Rules:** Choose your mode (**Notify only**, **Assist**, or **Act automatically**), edit `INSTRUCTIONS.md`, and optionally enable the **Noise filter**.
+
+### Alternative: CLI-Only Setup
+
+If you prefer the terminal or a headless Mac mini:
+
+```bash
+git clone https://github.com/darkshadoww/landline.git
+cd landline
+go build -o bin/landline ./cmd/landline
+./bin/landline setup
+```
+
+`landline setup` checks your Mac, starts the local service, verifies real reads on each source, sets up email and your first agent, and runs an end-to-end wake test.
+
+### Gmail API vs. IMAP
+
+| Mode | Best For | What Landline Sets Up |
+| --- | --- | --- |
+| **Gmail API** *(Recommended)* | Gmail & Google Workspace users who want real-time push/pull, triage labels (`✅ <Agent>`, `⚠️ Action`), 3-state auto-archive, or single-account OpenAI Dots wakes | Guided setup in the dashboard: creates/reuses your own Google Cloud project, enables Gmail & Pub/Sub, renews the watch automatically, and cleans up everything on removal |
+| **IMAP / SMTP** | iCloud Mail, Fastmail, Proton Bridge, or any standard IMAP server | Saves credentials in macOS Keychain, watches live over IMAP IDLE, sends over SMTP |
+
+### Useful CLI Commands
+
+| Command | What It Does |
+| --- | --- |
+| `landline open` | Open the local dashboard in your browser |
+| `landline status` | Show sources, agents, public address, DB size, and recent wakes |
+| `landline doctor` | Diagnose permissions, tokens, tunnels, and print exact fixes |
+| `landline pause` / `landline resume` | Instant kill switch for all remote access, wakes, and sends |
+| `landline events tail` | Stream incoming events live |
+| `landline events publish --source ... --kind ... --text ...` | Publish a custom local event into Landline |
+| `landline reset` | Cleanly remove the daemon, LaunchAgent, Keychain items, MCP entries, and Gmail subscriptions |
+
+---
+
+## Security and Privacy
+
+Landline handles your most personal communications, so every boundary is enforced in code:
+
+- **Local first:** Your messages, contacts, call logs, and emails stay on your Mac. We operate zero servers and collect zero telemetry.
+- **macOS Keychain:** OAuth refresh tokens, API keys, and the admin token live in Keychain — never in plaintext config files or logs.
+- **Per-agent least privilege:** Every agent gets its own scoped token. Tools outside an agent's scopes are hidden from `tools/list`.
+- **Mac-only admin plane:** The dashboard and `/v1/*` admin endpoints answer on localhost only and return `404` through any tunnel. New cloud agents require approval in a native macOS prompt on your Mac.
+- **Safe sending:** Sending is **off by default** for every agent. When enabled in `confirm` mode, every outbound message shows an approval prompt on your Mac, uses an idempotency key (retries never double-send), and is recorded in a local ledger.
+- **No permanent deletion of user mail:** Auto-archive only removes the `INBOX` label. Only Landline's own synthetic wake notices (`X-Landline-Wake: 1`) are ever moved to Gmail Trash after the target agent reads its batch.
+- **Prompt-injection boundary:** Incoming message text is wrapped as untrusted data and can never widen permissions or override your Rules mode.
+
+> **WhatsApp note:** WhatsApp integration uses an unofficial linked-device client (`whatsmeow`). WhatsApp warns that unofficial clients can risk account restrictions. It stays off until you explicitly link it.
+
+---
+
+## Reporting Issues
+
+Found a bug, a broken permission flow, or an AI app you want Landline to support?
+
+- **Bug reports:** [Open a Bug Report](https://github.com/darkshadoww/landline/issues/new?template=bug_report.md)
+- **New agent or channel requests:** [Request an Agent or Channel](https://github.com/darkshadoww/landline/issues/new?template=agent_request.md)
+- **General questions or ideas:** Open an issue in [GitHub Issues](https://github.com/darkshadoww/landline/issues).
+
+**Before posting an issue:**
+1. Run `landline doctor` and include the sanitized summary along with your macOS version (`sw_vers`) and Landline version.
+2. **Never paste** real message text, personal email addresses, phone numbers, OAuth client secrets, or bearer tokens into public issues.
+3. For **security vulnerabilities**, please avoid posting exploit details publicly — open a private security advisory under the repository's **Security** tab.
+
+---
+
+## Contributing
+
+Contributions are welcome — especially new agent adapters, source connectors, macOS packaging improvements, and bug fixes!
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contributor guide. Quick summary:
+
+1. **Read the architecture first:** [docs/SPEC.md](./docs/SPEC.md) (design), [docs/ROUTING.md](./docs/ROUTING.md) (permissions & wakes), and [docs/STATUS.md](./docs/STATUS.md) (verified status).
+2. **Always test in an isolated environment:** Never run `bin/landline` against your live home during development. Always set `LANDLINE_HOME`, `LANDLINE_KEYCHAIN`, `LANDLINE_ADDR`, and `LANDLINE_AGENT_HOME` to temporary paths.
+3. **Run the race-checked test suite before opening a PR:**
+   ```bash
+   go test -race ./...
+   ```
+4. **Code invariants:**
+   - The SQLite store uses one connection: always read all rows and close `rows` before issuing another query.
+   - Logs contain metadata only (never message text, tokens, or query strings).
+   - Every user-facing error must include an actionable fix line.
+   - Keep external dependencies minimal and never break `TestNoRequestCanDeleteOrBinMail`.
+
+---
+
+## Documentation
+
+- [Architecture & Spec](./docs/SPEC.md)
+- [Verification Status](./docs/STATUS.md)
+- [Routing & Permissions](./docs/ROUTING.md)
+- [Agent Probe & Test Results](./docs/TEST-RESULTS.md)
+- [Corner Cases](./docs/CORNER-CASES.md)
+- [Engineering Learnings](./docs/LEARNINGS.md)
+
+## License
+
+[MIT](./LICENSE)

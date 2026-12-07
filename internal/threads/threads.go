@@ -1,0 +1,1263 @@
+// Package threads provides universal, read/write cross-harness thread discovery, transcript reading, and
+// message delivery across locally installed coding agents: Codex (CLI + ChatGPT App), Claude Code (CLI +
+// idle Desktop Code sessions), Antigravity Desktop App, and Antigravity CLI (`agy`).
+package threads
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/delty/landline/internal/antigravity"
+	"github.com/delty/landline/internal/claudecode"
+	"github.com/delty/landline/internal/osx"
+	"github.com/delty/landline/internal/store"
+)
+
+// HarnessInfo reports one detected harness on this Mac and whether delivery is ready.
+type HarnessInfo struct {
+	ID      string `json:"id"` // codex | claude-code | antigravity-app | antigravity-cli
+	Label   string `json:"label"`
+	CanRead bool   `json:"can_read"`
+	CanSend bool   `json:"can_send"`
+	Note    string `json:"note,omitempty"`
+}
+
+// Candidate is one thread returned by Search.
+type Candidate struct {
+	Harness         string   `json:"harness"`
+	ID              string   `json:"id"`
+	Title           string   `json:"title"`
+	Preview         string   `json:"preview,omitempty"`
+	Workspace       string   `json:"workspace,omitempty"`
+	Status          string   `json:"status,omitempty"`
+	UpdatedAt       string   `json:"updated_at"`
+	LastMessageAt   string   `json:"last_message_at,omitempty"`
+	LastTurnSnippet string   `json:"last_turn_snippet,omitempty"`
+	TurnCount       int      `json:"turn_count,omitempty"`
+	MatchSource     string   `json:"match_source,omitempty"` // title | transcript | recent
+	MatchedTerms    []string `json:"matched_terms,omitempty"`
+	updatedUnix     int64
+	lastMsgUnix     int64
+}
+
+// SearchResult is returned by Search with candidate threads, detected harnesses, and any coverage warnings.
+type SearchResult struct {
+	Candidates       []Candidate   `json:"candidates"`
+	Harnesses        []HarnessInfo `json:"harnesses"`
+	CoverageWarnings []string      `json:"coverage_warnings,omitempty"`
+}
+
+// Turn is one user or assistant message from Read.
+type Turn struct {
+	Role string `json:"role"` // user | assistant
+	At   string `json:"at,omitempty"`
+	Text string `json:"text"`
+}
+
+// ThreadContext is the result of Read.
+type ThreadContext struct {
+	Harness       string `json:"harness"`
+	ID            string `json:"id"`
+	Title         string `json:"title,omitempty"`
+	Workspace     string `json:"workspace,omitempty"`
+	Status        string `json:"status,omitempty"`
+	LastMessageAt string `json:"last_message_at,omitempty"`
+	TotalTurns    int    `json:"total_turns"`
+	Warning       string `json:"warning,omitempty"`
+	Turns         []Turn `json:"turns"`
+}
+
+// SendResult is the receipt of Send.
+type SendResult struct {
+	OK       bool   `json:"ok"`
+	Harness  string `json:"harness"`
+	ThreadID string `json:"thread_id"`
+	Channel  string `json:"channel"`
+	Status   string `json:"status"` // delivered | queued
+	Response string `json:"response,omitempty"`
+	SentAt   string `json:"sent_at"`
+}
+
+// SearchOpts controls Search.
+type SearchOpts struct {
+	Query      string
+	Days       int
+	Harness    string
+	Limit      int
+	ExcludeIDs map[string]bool
+}
+
+func homeDir() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// DetectedHarnesses returns the harnesses present on this Mac.
+func DetectedHarnesses() []HarnessInfo {
+	home := homeDir()
+	out := []HarnessInfo{}
+
+	codexDB := filepath.Join(home, ".codex", "state_5.sqlite")
+	if exists(codexDB) || osx.CodexPath() != "" {
+		out = append(out, HarnessInfo{
+			ID:      "codex",
+			Label:   "Codex (CLI & ChatGPT app)",
+			CanRead: exists(codexDB),
+			CanSend: osx.CodexPath() != "",
+		})
+	}
+
+	claudeDir := filepath.Join(home, ".claude", "projects")
+	claudeBin := claudecode.Path()
+	if exists(claudeDir) || claudeBin != "" {
+		out = append(out, HarnessInfo{
+			ID:      "claude-code",
+			Label:   "Claude Code (CLI & idle app sessions)",
+			CanRead: exists(claudeDir),
+			CanSend: claudeBin != "",
+		})
+	}
+
+	agyAppDB := filepath.Join(home, ".gemini", "antigravity", "conversation_summaries.db")
+	if exists(agyAppDB) {
+		_, _, _, bridgeOK := antigravity.ResolveBridge()
+		note := ""
+		if !bridgeOK {
+			note = "enable Landline's Antigravity App bridge in Settings to wake App threads"
+		}
+		out = append(out, HarnessInfo{
+			ID:      "antigravity-app",
+			Label:   "Antigravity Desktop App",
+			CanRead: true,
+			CanSend: bridgeOK,
+			Note:    note,
+		})
+	}
+
+	agyCLIDB := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
+	agyBin := antigravity.Path()
+	if exists(agyCLIDB) || agyBin != "" {
+		out = append(out, HarnessInfo{
+			ID:      "antigravity-cli",
+			Label:   "Antigravity CLI (agy)",
+			CanRead: exists(agyCLIDB) || agyBin != "",
+			CanSend: agyBin != "",
+		})
+	}
+
+	return out
+}
+
+type queryTerm struct {
+	raw string
+	re  *regexp.Regexp // non-nil for short terms (<= 4 chars) to enforce word boundaries
+}
+
+func splitTerms(query string) []queryTerm {
+	raw := strings.FieldsFunc(strings.TrimSpace(query), func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\t' || r == ' '
+	})
+	seen := map[string]bool{}
+	out := make([]queryTerm, 0, len(raw))
+	for _, t := range raw {
+		t = strings.TrimSpace(strings.Trim(t, `"'`))
+		low := strings.ToLower(t)
+		if len(low) < 2 || seen[low] {
+			continue
+		}
+		seen[low] = true
+		qt := queryTerm{raw: low}
+		if len(low) <= 4 {
+			if re, err := regexp.Compile(`\b` + regexp.QuoteMeta(low) + `\b`); err == nil {
+				qt.re = re
+			}
+		}
+		out = append(out, qt)
+	}
+	return out
+}
+
+func matchTerms(hay string, terms []queryTerm) []string {
+	if len(terms) == 0 || hay == "" {
+		return nil
+	}
+	low := strings.ToLower(hay)
+	var m []string
+	for _, t := range terms {
+		if t.re != nil {
+			if t.re.MatchString(low) {
+				m = append(m, t.raw)
+			}
+		} else if strings.Contains(low, t.raw) {
+			m = append(m, t.raw)
+		}
+	}
+	return m
+}
+
+// matchTurns searches only user/assistant conversation text, avoiding false positives from tool outputs,
+// skill catalogs, or base64 blobs.
+func matchTurns(turns []Turn, terms []queryTerm) []string {
+	if len(terms) == 0 || len(turns) == 0 {
+		return nil
+	}
+	found := map[string]bool{}
+	for _, tr := range turns {
+		if len(found) == len(terms) {
+			break
+		}
+		for _, m := range matchTerms(tr.Text, terms) {
+			found[m] = true
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(found))
+	for _, t := range terms {
+		if found[t.raw] {
+			out = append(out, t.raw)
+		}
+	}
+	return out
+}
+
+func mergeTerms(a, b []string, terms []queryTerm) []string {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	seen := map[string]bool{}
+	for _, x := range a {
+		seen[x] = true
+	}
+	for _, x := range b {
+		seen[x] = true
+	}
+	out := make([]string, 0, len(seen))
+	for _, t := range terms {
+		if seen[t.raw] {
+			out = append(out, t.raw)
+		}
+	}
+	return out
+}
+
+func summarizeTurns(turns []Turn) (lastAt string, lastUnix int64, snippet string) {
+	if len(turns) == 0 {
+		return "", 0, ""
+	}
+	last := turns[len(turns)-1]
+	snippet = "[" + last.Role + "] " + store.Clip(strings.Join(strings.Fields(last.Text), " "), 180)
+	for i := len(turns) - 1; i >= 0; i-- {
+		if turns[i].At != "" {
+			if t := parseSQLiteTime(turns[i].At); !t.IsZero() {
+				return t.Format(time.RFC3339), t.Unix(), snippet
+			}
+			return turns[i].At, 0, snippet
+		}
+	}
+	return "", 0, snippet
+}
+
+func isLandlineOwnTitle(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	return t == "landline inbox" ||
+		strings.HasPrefix(t, "landline inbox ") ||
+		strings.HasPrefix(t, "this is my landline inbox thread") ||
+		strings.HasPrefix(t, "you are my landline inbox thread")
+}
+
+// Search discovers recent threads across installed harnesses.
+func Search(opts SearchOpts) SearchResult {
+	if opts.Days <= 0 {
+		opts.Days = 14
+	}
+	if opts.Days > 90 {
+		opts.Days = 90
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = 20
+	}
+	if opts.Limit > 50 {
+		opts.Limit = 50
+	}
+	terms := splitTerms(opts.Query)
+	cutoff := time.Now().Add(-time.Duration(opts.Days) * 24 * time.Hour)
+	want := strings.ToLower(strings.TrimSpace(opts.Harness))
+	harnesses := DetectedHarnesses()
+
+	all := []Candidate{}
+	var warns []string
+	for _, h := range harnesses {
+		if want != "" && h.ID != want {
+			continue
+		}
+		if !h.CanRead {
+			continue
+		}
+		switch h.ID {
+		case "codex":
+			cs, w := searchCodex(terms, cutoff, opts.ExcludeIDs)
+			all = append(all, cs...)
+			warns = append(warns, w...)
+		case "claude-code":
+			all = append(all, searchClaude(terms, cutoff, opts.ExcludeIDs)...)
+		case "antigravity-app":
+			all = append(all, searchAgyDir("antigravity-app", filepath.Join(homeDir(), ".gemini", "antigravity"), terms, cutoff, opts.ExcludeIDs)...)
+		case "antigravity-cli":
+			all = append(all, searchAgyCLI(terms, cutoff, opts.ExcludeIDs)...)
+		}
+	}
+
+	sort.Slice(all, func(i, j int) bool {
+		if len(all[i].MatchedTerms) != len(all[j].MatchedTerms) {
+			return len(all[i].MatchedTerms) > len(all[j].MatchedTerms)
+		}
+		// Title/workspace matches outrank transcript-only hits when term counts tie.
+		iTitle := all[i].MatchSource == "title"
+		jTitle := all[j].MatchSource == "title"
+		if iTitle != jTitle {
+			return iTitle
+		}
+		ti := all[i].lastMsgUnix
+		if ti == 0 {
+			ti = all[i].updatedUnix
+		}
+		tj := all[j].lastMsgUnix
+		if tj == 0 {
+			tj = all[j].updatedUnix
+		}
+		return ti > tj
+	})
+	if len(all) > opts.Limit {
+		all = all[:opts.Limit]
+	}
+	return SearchResult{Candidates: all, Harnesses: harnesses, CoverageWarnings: warns}
+}
+
+// ---- Codex ----
+
+// readHeadTailLines streams JSONL lines from a transcript, capping work on multi-hundred-MB logs to the
+// first headBytes (opening context/cwd) and last tailBytes (most recent turns and titles).
+func readHeadTailLines(path string, headBytes, tailBytes int64, fn func(line []byte)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	scanChunk := func(r io.Reader) {
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64<<10), 4<<20)
+		for sc.Scan() {
+			b := sc.Bytes()
+			if len(b) > 0 {
+				fn(b)
+			}
+		}
+	}
+	if st.Size() <= headBytes+tailBytes {
+		scanChunk(f)
+		return nil
+	}
+	if headBytes > 0 {
+		scanChunk(io.LimitReader(f, headBytes))
+	}
+	if tailBytes > 0 {
+		if _, err := f.Seek(st.Size()-tailBytes, io.SeekStart); err == nil {
+			rd := bufio.NewReaderSize(f, 64<<10)
+			// Discard the partial line at the seek boundary.
+			_, _ = rd.ReadSlice('\n')
+			scanChunk(rd)
+		}
+	}
+	return nil
+}
+
+func parseCodexRollout(path string, headBytes, tailBytes int64) ([]Turn, string) {
+	if path == "" {
+		return nil, ""
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".zst") {
+		return nil, "compressed .zst rollout skipped"
+	}
+	var turns []Turn
+	err := readHeadTailLines(path, headBytes, tailBytes, func(line []byte) {
+		// Fast pre-filter before JSON unmarshal: skip tool outputs, diffs, and reasoning blobs.
+		if !bytes.Contains(line, []byte(`"response_item"`)) && !bytes.Contains(line, []byte(`"event_msg"`)) {
+			return
+		}
+		if bytes.Contains(line, []byte(`"function_call`)) || bytes.Contains(line, []byte(`"custom_tool_call`)) || bytes.Contains(line, []byte(`"reasoning"`)) {
+			return
+		}
+		var rec struct {
+			Timestamp string `json:"timestamp"`
+			Type      string `json:"type"`
+			Payload   struct {
+				Type    string `json:"type"`
+				Role    string `json:"role"`
+				Message string `json:"message"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			return
+		}
+		switch rec.Type {
+		case "response_item":
+			if rec.Payload.Role != "user" && rec.Payload.Role != "assistant" {
+				return
+			}
+			var parts []string
+			for _, c := range rec.Payload.Content {
+				if strings.TrimSpace(c.Text) != "" {
+					parts = append(parts, strings.TrimSpace(c.Text))
+				}
+			}
+			if txt := strings.TrimSpace(strings.Join(parts, "\n")); txt != "" {
+				turns = append(turns, Turn{Role: rec.Payload.Role, At: rec.Timestamp, Text: store.Clip(txt, 1200)})
+			}
+		case "event_msg":
+			if rec.Payload.Type == "user_message" && strings.TrimSpace(rec.Payload.Message) != "" {
+				turns = append(turns, Turn{Role: "user", At: rec.Timestamp, Text: store.Clip(strings.TrimSpace(rec.Payload.Message), 1200)})
+			} else if rec.Payload.Type == "agent_message" && strings.TrimSpace(rec.Payload.Message) != "" {
+				turns = append(turns, Turn{Role: "assistant", At: rec.Timestamp, Text: store.Clip(strings.TrimSpace(rec.Payload.Message), 1200)})
+			}
+		}
+	})
+	if err != nil {
+		return nil, "rollout file unreadable"
+	}
+	return turns, ""
+}
+
+func searchCodex(terms []queryTerm, cutoff time.Time, exclude map[string]bool) ([]Candidate, []string) {
+	dbPath := filepath.Join(homeDir(), ".codex", "state_5.sqlite")
+	db, err := osx.OpenRO(dbPath)
+	if err != nil {
+		return nil, nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT id, COALESCE(title,''), COALESCE(NULLIF(preview,''), first_user_message, ''), COALESCE(cwd,''), COALESCE(updated_at,0), COALESCE(rollout_path,'')
+		FROM threads WHERE archived=0 AND attached_thread_parent_id IS NULL AND updated_at>=? ORDER BY updated_at DESC LIMIT 120`, cutoff.Unix())
+	if err != nil {
+		return nil, nil
+	}
+	defer rows.Close()
+	out := []Candidate{}
+	skippedRollouts := 0
+	for rows.Next() {
+		var id, title, preview, cwd, rollout string
+		var upd int64
+		if rows.Scan(&id, &title, &preview, &cwd, &upd, &rollout) != nil {
+			continue
+		}
+		if exclude[id] || isLandlineOwnTitle(title) {
+			continue
+		}
+		titleMatched := matchTerms(id+" "+title+" "+preview+" "+cwd, terms)
+		var turns []Turn
+		var warn string
+		if len(terms) > 0 || rollout != "" {
+			// Parse turn text for accurate content matching and true last-message recency.
+			if len(terms) > 0 || len(out) < 25 {
+				turns, warn = parseCodexRollout(rollout, 96<<10, 512<<10)
+				if warn != "" {
+					skippedRollouts++
+				}
+			}
+		}
+		turnMatched := matchTurns(turns, terms)
+		matched := mergeTerms(titleMatched, turnMatched, terms)
+		if len(terms) > 0 && len(matched) == 0 {
+			continue
+		}
+		source := "recent"
+		if len(titleMatched) > 0 {
+			source = "title"
+		} else if len(turnMatched) > 0 {
+			source = "transcript"
+		}
+		lastAt, lastUnix, snippet := summarizeTurns(turns)
+		updStr := time.Unix(upd, 0).UTC().Format(time.RFC3339)
+		if lastAt == "" {
+			lastAt, lastUnix = updStr, upd
+		}
+		out = append(out, Candidate{
+			Harness:         "codex",
+			ID:              id,
+			Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
+			Preview:         store.Clip(strings.Join(strings.Fields(preview), " "), 180),
+			Workspace:       cwd,
+			Status:          "active",
+			UpdatedAt:       updStr,
+			LastMessageAt:   lastAt,
+			LastTurnSnippet: snippet,
+			TurnCount:       len(turns),
+			MatchSource:     source,
+			MatchedTerms:    matched,
+			updatedUnix:     upd,
+			lastMsgUnix:     lastUnix,
+		})
+	}
+	var warns []string
+	if skippedRollouts > 0 {
+		warns = append(warns, fmt.Sprintf("codex: %d rollout transcript(s) were compressed or unreadable (title/preview still searched)", skippedRollouts))
+	}
+	return out, warns
+}
+
+func readCodex(id string, maxTurns int) (*ThreadContext, error) {
+	dbPath := filepath.Join(homeDir(), ".codex", "state_5.sqlite")
+	db, err := osx.OpenRO(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("Codex state database did not open: %w", err)
+	}
+	defer db.Close()
+	var title, cwd, rollout string
+	var upd int64
+	if err := db.QueryRow(`SELECT COALESCE(title,''), COALESCE(cwd,''), COALESCE(rollout_path,''), COALESCE(updated_at,0) FROM threads WHERE id=?`, id).Scan(&title, &cwd, &rollout, &upd); err != nil {
+		return nil, fmt.Errorf("Codex thread %q not found", id)
+	}
+	turns, warn := parseCodexRollout(rollout, 64<<10, 2<<20)
+	lastAt, _, _ := summarizeTurns(turns)
+	if lastAt == "" && upd > 0 {
+		lastAt = time.Unix(upd, 0).UTC().Format(time.RFC3339)
+	}
+	return &ThreadContext{
+		Harness:       "codex",
+		ID:            id,
+		Title:         store.Clip(strings.Join(strings.Fields(title), " "), 140),
+		Workspace:     cwd,
+		Status:        "active",
+		LastMessageAt: lastAt,
+		TotalTurns:    len(turns),
+		Warning:       warn,
+		Turns:         tailTurns(turns, maxTurns),
+	}, nil
+}
+
+func sendCodex(ctx context.Context, threadID, message string) (*SendResult, error) {
+	bin := osx.CodexPath()
+	if bin == "" {
+		return nil, fmt.Errorf("Codex CLI not found on this Mac")
+	}
+	// Try `codex queue` first (wakes open threads in the ChatGPT app cleanly).
+	qcmd := osx.Command(ctx, bin, "queue", "--thread", threadID, "--message", message)
+	qcmd.Stdin = nil
+	var qout bytes.Buffer
+	qcmd.Stdout, qcmd.Stderr = &qout, &qout
+	if err := qcmd.Run(); err == nil {
+		return &SendResult{
+			OK:       true,
+			Harness:  "codex",
+			ThreadID: threadID,
+			Channel:  "codex-queue",
+			Status:   "queued",
+			Response: store.Clip(strings.TrimSpace(qout.String()), 500),
+			SentAt:   store.Now(),
+		}, nil
+	}
+	// Fallback: resume idle CLI/app thread directly.
+	rcmd := osx.Command(ctx, bin, "exec", "resume", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", threadID, message)
+	rcmd.Stdin = nil
+	var rout bytes.Buffer
+	rcmd.Stdout, rcmd.Stderr = &rout, &rout
+	if err := rcmd.Run(); err != nil {
+		return nil, fmt.Errorf("codex resume failed: %s", store.Clip(strings.TrimSpace(rout.String()), 400))
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "codex",
+		ThreadID: threadID,
+		Channel:  "codex-exec-resume",
+		Status:   "delivered",
+		Response: store.Clip(strings.TrimSpace(rout.String()), 500),
+		SentAt:   store.Now(),
+	}, nil
+}
+
+// ---- Claude Code ----
+
+type claudeMeta struct {
+	id, path string
+	mtime    time.Time
+}
+
+func scanClaudeFiles(cutoff time.Time) []claudeMeta {
+	root := filepath.Join(homeDir(), ".claude", "projects")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []claudeMeta
+	for _, d := range dirs {
+		if !d.IsDir() || strings.Contains(d.Name(), "Landline-claude-code") {
+			continue
+		}
+		pdir := filepath.Join(root, d.Name())
+		entries, err := os.ReadDir(pdir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil || info.ModTime().Before(cutoff) {
+				continue
+			}
+			id := strings.TrimSuffix(e.Name(), ".jsonl")
+			out = append(out, claudeMeta{id: id, path: filepath.Join(pdir, e.Name()), mtime: info.ModTime()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].mtime.After(out[j].mtime) })
+	if len(out) > 120 {
+		out = out[:120]
+	}
+	return out
+}
+
+func extractClaudeText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		var parts []string
+		for _, b := range blocks {
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, strings.TrimSpace(b.Text))
+			}
+		}
+		return strings.TrimSpace(strings.Join(parts, "\n"))
+	}
+	return ""
+}
+
+func inspectClaudeSession(path string, headBytes, tailBytes int64) (cwd, title, preview string, turns []Turn) {
+	var firstUser string
+	_ = readHeadTailLines(path, headBytes, tailBytes, func(line []byte) {
+		// Fast pre-filter before JSON unmarshal: skip tool_result/progress/file-history/base64 lines.
+		isTurn := bytes.Contains(line, []byte(`"type":"user"`)) || bytes.Contains(line, []byte(`"type":"assistant"`)) ||
+			bytes.Contains(line, []byte(`"type": "user"`)) || bytes.Contains(line, []byte(`"type": "assistant"`))
+		isMeta := bytes.Contains(line, []byte(`"customTitle"`)) || bytes.Contains(line, []byte(`"aiTitle"`)) || bytes.Contains(line, []byte(`"lastPrompt"`))
+		if !isTurn && !isMeta {
+			return
+		}
+		var rec struct {
+			Type        string `json:"type"`
+			IsMeta      bool   `json:"isMeta"`
+			IsSidechain bool   `json:"isSidechain"`
+			CWD         string `json:"cwd"`
+			Timestamp   string `json:"timestamp"`
+			AITitle     string `json:"aiTitle"`
+			CustomTitle string `json:"customTitle"`
+			LastPrompt  string `json:"lastPrompt"`
+			Message     struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			return
+		}
+		if rec.CWD != "" {
+			cwd = rec.CWD
+		}
+		if rec.CustomTitle != "" {
+			title = rec.CustomTitle
+		} else if rec.AITitle != "" && title == "" {
+			title = rec.AITitle
+		}
+		if rec.LastPrompt != "" {
+			preview = rec.LastPrompt
+		}
+		if rec.IsMeta || rec.IsSidechain {
+			return
+		}
+		if rec.Type == "user" || rec.Type == "assistant" {
+			txt := extractClaudeText(rec.Message.Content)
+			if txt == "" {
+				return
+			}
+			if rec.Type == "user" && firstUser == "" {
+				firstUser = txt
+			}
+			turns = append(turns, Turn{Role: rec.Type, At: rec.Timestamp, Text: store.Clip(txt, 1200)})
+		}
+	})
+	if title == "" {
+		title = firstUser
+	}
+	if preview == "" {
+		preview = firstUser
+	}
+	return cwd, strings.Join(strings.Fields(title), " "), strings.Join(strings.Fields(preview), " "), turns
+}
+
+func runningClaudeAgents() map[string]bool {
+	out := map[string]bool{}
+	// Inspect running processes directly instead of `claude agents`, which can block on an interactive workspace trust prompt.
+	b, err := osx.Quick(3*time.Second, "", "/bin/ps", "-ax", "-o", "args=")
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.Contains(line, "claude") {
+			continue
+		}
+		fields := strings.Fields(line)
+		for i, f := range fields {
+			if (f == "--resume" || f == "-r") && i+1 < len(fields) && len(fields[i+1]) >= 8 {
+				out[fields[i+1]] = true
+			} else if isUUID(f) {
+				out[f] = true
+			}
+		}
+	}
+	return out
+}
+
+func searchClaude(terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
+	files := scanClaudeFiles(cutoff)
+	out := []Candidate{}
+	for _, fm := range files {
+		if exclude[fm.id] {
+			continue
+		}
+		cwd, title, preview, turns := inspectClaudeSession(fm.path, 96<<10, 512<<10)
+		if isLandlineOwnTitle(title) || len(turns) == 0 {
+			continue
+		}
+		titleMatched := matchTerms(fm.id+" "+title+" "+preview+" "+cwd, terms)
+		turnMatched := matchTurns(turns, terms)
+		matched := mergeTerms(titleMatched, turnMatched, terms)
+		if len(terms) > 0 && len(matched) == 0 {
+			continue
+		}
+		source := "recent"
+		if len(titleMatched) > 0 {
+			source = "title"
+		} else if len(turnMatched) > 0 {
+			source = "transcript"
+		}
+		lastAt, lastUnix, snippet := summarizeTurns(turns)
+		updStr := fm.mtime.UTC().Format(time.RFC3339)
+		if lastAt == "" {
+			lastAt, lastUnix = updStr, fm.mtime.Unix()
+		}
+		out = append(out, Candidate{
+			Harness:         "claude-code",
+			ID:              fm.id,
+			Title:           store.Clip(title, 140),
+			Preview:         store.Clip(preview, 180),
+			Workspace:       cwd,
+			Status:          "idle",
+			UpdatedAt:       updStr,
+			LastMessageAt:   lastAt,
+			LastTurnSnippet: snippet,
+			TurnCount:       len(turns),
+			MatchSource:     source,
+			MatchedTerms:    matched,
+			updatedUnix:     fm.mtime.Unix(),
+			lastMsgUnix:     lastUnix,
+		})
+	}
+	return out
+}
+
+func findClaudeFile(id string) (string, error) {
+	if id == "" || strings.ContainsAny(id, `/\..`) {
+		return "", fmt.Errorf("invalid Claude session id %q", id)
+	}
+	root := filepath.Join(homeDir(), ".claude", "projects")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return "", fmt.Errorf("Claude projects folder not found: %w", err)
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		p := filepath.Join(root, d.Name(), id+".jsonl")
+		if exists(p) {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("Claude Code session %q not found", id)
+}
+
+func readClaude(id string, maxTurns int) (*ThreadContext, error) {
+	p, err := findClaudeFile(id)
+	if err != nil {
+		return nil, err
+	}
+	cwd, title, _, turns := inspectClaudeSession(p, 64<<10, 2<<20)
+	lastAt, _, _ := summarizeTurns(turns)
+	return &ThreadContext{
+		Harness:       "claude-code",
+		ID:            id,
+		Title:         store.Clip(title, 140),
+		Workspace:     cwd,
+		Status:        "idle",
+		LastMessageAt: lastAt,
+		TotalTurns:    len(turns),
+		Turns:         tailTurns(turns, maxTurns),
+	}, nil
+}
+
+func sendClaude(ctx context.Context, threadID, message string) (*SendResult, error) {
+	bin := claudecode.Path()
+	if bin == "" {
+		return nil, fmt.Errorf("Claude Code CLI not found on this Mac")
+	}
+	p, err := findClaudeFile(threadID)
+	if err != nil {
+		return nil, err
+	}
+	running := runningClaudeAgents()
+	for tok := range running {
+		if strings.HasPrefix(threadID, tok) || tok == threadID {
+			return nil, fmt.Errorf("Claude Code session %s is currently running in the background; wait until it is idle before routing", threadID)
+		}
+	}
+	cwd, _, _, _ := inspectClaudeSession(p, 64<<10, 0)
+	if cwd == "" || !exists(cwd) {
+		cwd = homeDir()
+	}
+	cmd := osx.Command(ctx, bin, "-p", "--resume", threadID, "--output-format", "json", "--permission-mode", "bypassPermissions")
+	cmd.Dir = cwd
+	cmd.Stdin = strings.NewReader(message)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		tail := strings.TrimSpace(errb.String() + " " + out.String())
+		return nil, fmt.Errorf("claude resume failed: %s", store.Clip(tail, 400))
+	}
+	var res struct {
+		Result  string `json:"result"`
+		IsError bool   `json:"is_error"`
+	}
+	json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res)
+	if res.IsError {
+		return nil, fmt.Errorf("Claude Code returned an error: %s", store.Clip(res.Result, 400))
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "claude-code",
+		ThreadID: threadID,
+		Channel:  "claude-cli-resume",
+		Status:   "delivered",
+		Response: store.Clip(strings.TrimSpace(res.Result), 500),
+		SentAt:   store.Now(),
+	}, nil
+}
+
+// ---- Antigravity (App & CLI) ----
+
+var reUserReqTag = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
+
+func cleanAgyText(s string) string {
+	if m := reUserReqTag.FindStringSubmatch(s); m != nil {
+		s = m[1]
+	}
+	if i := strings.Index(s, "<ADDITIONAL_METADATA>"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
+func parseSQLiteTime(ts string) time.Time {
+	ts = strings.TrimSpace(ts)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999-07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+	} {
+		if t, err := time.Parse(layout, ts); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func parseAgyTranscriptAll(path string, headBytes, tailBytes int64) []Turn {
+	var turns []Turn
+	_ = readHeadTailLines(path, headBytes, tailBytes, func(line []byte) {
+		if !bytes.Contains(line, []byte(`"USER_INPUT"`)) && !bytes.Contains(line, []byte(`"PLANNER_RESPONSE"`)) {
+			return
+		}
+		var rec struct {
+			Type      string `json:"type"`
+			CreatedAt string `json:"created_at"`
+			Content   string `json:"content"`
+			Response  string `json:"response"`
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			return
+		}
+		switch rec.Type {
+		case "USER_INPUT":
+			if txt := cleanAgyText(rec.Content); txt != "" {
+				turns = append(turns, Turn{Role: "user", At: rec.CreatedAt, Text: store.Clip(txt, 1200)})
+			}
+		case "PLANNER_RESPONSE":
+			txt := strings.TrimSpace(rec.Response)
+			if txt == "" {
+				txt = strings.TrimSpace(rec.Content)
+			}
+			if txt != "" {
+				turns = append(turns, Turn{Role: "assistant", At: rec.CreatedAt, Text: store.Clip(txt, 1200)})
+			}
+		}
+	})
+	return turns
+}
+
+func searchAgyDir(harness, baseDir string, terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
+	dbPath := filepath.Join(baseDir, "conversation_summaries.db")
+	db, err := osx.OpenRO(dbPath)
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT conversation_id, COALESCE(title,''), COALESCE(preview,''), COALESCE(workspace_uris,''), COALESCE(status,''), COALESCE(last_modified_time,''), COALESCE(last_user_input_time,''), COALESCE(source,'')
+		FROM conversation_summaries WHERE COALESCE(killed,0)=0 AND COALESCE(parent_conversation_id,'')='' ORDER BY last_modified_time DESC LIMIT 150`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []Candidate{}
+	for rows.Next() {
+		var id, title, preview, ws, status, mod, lastInput, rowSource string
+		if rows.Scan(&id, &title, &preview, &ws, &status, &mod, &lastInput, &rowSource) != nil {
+			continue
+		}
+		if harness == "antigravity-app" && strings.Contains(strings.ToUpper(rowSource), "CLI") {
+			continue
+		}
+		if exclude[id] || isLandlineOwnTitle(title) {
+			continue
+		}
+		t := parseSQLiteTime(mod)
+		if !t.IsZero() && t.Before(cutoff) {
+			continue
+		}
+		tp := filepath.Join(baseDir, "brain", id, ".system_generated", "logs", "transcript.jsonl")
+		var turns []Turn
+		if exists(tp) {
+			turns = parseAgyTranscriptAll(tp, 96<<10, 512<<10)
+		}
+		if title == "" && len(turns) > 0 {
+			title = store.Clip(strings.Join(strings.Fields(turns[0].Text), " "), 120)
+		}
+		if isLandlineOwnTitle(title) {
+			continue
+		}
+		titleMatched := matchTerms(id+" "+title+" "+preview+" "+ws, terms)
+		turnMatched := matchTurns(turns, terms)
+		matched := mergeTerms(titleMatched, turnMatched, terms)
+		if len(terms) > 0 && len(matched) == 0 {
+			continue
+		}
+		source := "recent"
+		if len(titleMatched) > 0 {
+			source = "title"
+		} else if len(turnMatched) > 0 {
+			source = "transcript"
+		}
+		lastAt, lastUnix, snippet := summarizeTurns(turns)
+		updStr := t.Format(time.RFC3339)
+		if lastAt == "" {
+			if lt := parseSQLiteTime(lastInput); !lt.IsZero() {
+				lastAt, lastUnix = lt.Format(time.RFC3339), lt.Unix()
+			} else {
+				lastAt, lastUnix = updStr, t.Unix()
+			}
+		}
+		out = append(out, Candidate{
+			Harness:         harness,
+			ID:              id,
+			Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
+			Preview:         store.Clip(strings.Join(strings.Fields(preview), " "), 180),
+			Workspace:       ws,
+			Status:          strings.ToLower(strings.TrimPrefix(status, "CASCADE_RUN_STATUS_")),
+			UpdatedAt:       updStr,
+			LastMessageAt:   lastAt,
+			LastTurnSnippet: snippet,
+			TurnCount:       len(turns),
+			MatchSource:     source,
+			MatchedTerms:    matched,
+			updatedUnix:     t.Unix(),
+			lastMsgUnix:     lastUnix,
+		})
+	}
+	return out
+}
+
+func searchAgyCLI(terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
+	baseDir := filepath.Join(homeDir(), ".gemini", "antigravity-cli")
+	byID := map[string]Candidate{}
+	for _, c := range searchAgyDir("antigravity-cli", baseDir, nil, cutoff, exclude) {
+		byID[c.ID] = c
+	}
+	// Enrich titles and discover any CLI conversations listed by `agy conversations list`.
+	if bin := antigravity.Path(); bin != "" {
+		if b, err := osx.Quick(10*time.Second, "", bin, "conversations", "list"); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				f := strings.Fields(line)
+				if len(f) < 6 || !isUUID(f[0]) {
+					continue
+				}
+				id := f[0]
+				if exclude[id] {
+					continue
+				}
+				// Format: <uuid> <size> <unit> <YYYY-MM-DD> <HH:MM> <status> <title...>
+				mod := parseSQLiteTime(f[3] + " " + f[4])
+				if !mod.IsZero() && mod.Before(cutoff) {
+					continue
+				}
+				status := f[5]
+				title := ""
+				if len(f) > 6 {
+					title = strings.Join(f[6:], " ")
+				}
+				c, ok := byID[id]
+				if !ok {
+					c = Candidate{Harness: "antigravity-cli", ID: id, UpdatedAt: mod.Format(time.RFC3339), updatedUnix: mod.Unix()}
+				}
+				if title != "" && title != "(untitled)" {
+					c.Title = store.Clip(title, 140)
+				}
+				if status != "" {
+					c.Status = status
+				}
+				if c.updatedUnix == 0 && !mod.IsZero() {
+					c.UpdatedAt = mod.Format(time.RFC3339)
+					c.updatedUnix = mod.Unix()
+				}
+				byID[id] = c
+			}
+		}
+	}
+	out := make([]Candidate, 0, len(byID))
+	for _, c := range byID {
+		if isLandlineOwnTitle(c.Title) {
+			continue
+		}
+		tp := filepath.Join(baseDir, "brain", c.ID, ".system_generated", "logs", "transcript.jsonl")
+		var turns []Turn
+		if exists(tp) {
+			turns = parseAgyTranscriptAll(tp, 96<<10, 512<<10)
+		}
+		if c.Title == "" && len(turns) > 0 {
+			c.Title = store.Clip(strings.Join(strings.Fields(turns[0].Text), " "), 120)
+		}
+		if lastAt, lastUnix, snippet := summarizeTurns(turns); lastAt != "" {
+			c.LastMessageAt = lastAt
+			c.lastMsgUnix = lastUnix
+			c.LastTurnSnippet = snippet
+			c.TurnCount = len(turns)
+		}
+		if c.LastMessageAt == "" {
+			c.LastMessageAt = c.UpdatedAt
+			c.lastMsgUnix = c.updatedUnix
+		}
+		if len(terms) > 0 {
+			titleMatched := matchTerms(c.ID+" "+c.Title+" "+c.Preview+" "+c.Workspace, terms)
+			turnMatched := matchTurns(turns, terms)
+			matched := mergeTerms(titleMatched, turnMatched, terms)
+			if len(matched) == 0 {
+				continue
+			}
+			c.MatchedTerms = matched
+			if len(titleMatched) > 0 {
+				c.MatchSource = "title"
+			} else {
+				c.MatchSource = "transcript"
+			}
+		} else {
+			c.MatchSource = "recent"
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func readAgy(harness, baseDir, id string, maxTurns int) (*ThreadContext, error) {
+	if !isUUID(id) {
+		return nil, fmt.Errorf("Antigravity conversation id must be a UUID")
+	}
+	tp := filepath.Join(baseDir, "brain", id, ".system_generated", "logs", "transcript.jsonl")
+	title, ws, status, mod := "", "", "", ""
+	if db, err := osx.OpenRO(filepath.Join(baseDir, "conversation_summaries.db")); err == nil {
+		db.QueryRow(`SELECT COALESCE(title,''), COALESCE(workspace_uris,''), COALESCE(status,''), COALESCE(last_modified_time,'') FROM conversation_summaries WHERE conversation_id=?`, id).Scan(&title, &ws, &status, &mod)
+		db.Close()
+	}
+	allTurns := parseAgyTranscriptAll(tp, 64<<10, 2<<20)
+	if title == "" && len(allTurns) == 0 && !exists(tp) {
+		return nil, fmt.Errorf("%s conversation %q not found", harness, id)
+	}
+	lastAt, _, _ := summarizeTurns(allTurns)
+	if lastAt == "" && mod != "" {
+		if t := parseSQLiteTime(mod); !t.IsZero() {
+			lastAt = t.Format(time.RFC3339)
+		}
+	}
+	return &ThreadContext{
+		Harness:       harness,
+		ID:            id,
+		Title:         store.Clip(strings.Join(strings.Fields(title), " "), 140),
+		Workspace:     ws,
+		Status:        strings.ToLower(strings.TrimPrefix(status, "CASCADE_RUN_STATUS_")),
+		LastMessageAt: lastAt,
+		TotalTurns:    len(allTurns),
+		Turns:         tailTurns(allTurns, maxTurns),
+	}, nil
+}
+
+func sendAgyCLI(ctx context.Context, threadID, message string) (*SendResult, error) {
+	bin := antigravity.Path()
+	if bin == "" {
+		return nil, fmt.Errorf("Antigravity CLI (`agy`) not found on this Mac")
+	}
+	if !isUUID(threadID) {
+		return nil, fmt.Errorf("Antigravity conversation id must be a UUID")
+	}
+	cmd := osx.Command(ctx, bin, "--output-format", "json", "--dangerously-skip-permissions", "--disable-slash-commands", "--conversation", threadID, "-p="+message)
+	cmd.Stdin = strings.NewReader("")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		tail := strings.TrimSpace(errb.String() + " " + out.String())
+		return nil, fmt.Errorf("agy resume failed: %s", store.Clip(tail, 400))
+	}
+	var res struct {
+		Status   string `json:"status"`
+		Response string `json:"response"`
+		Error    string `json:"error"`
+	}
+	json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res)
+	if res.Error != "" || (res.Status != "" && !strings.EqualFold(res.Status, "SUCCESS")) {
+		return nil, fmt.Errorf("agy turn failed (%s): %s", res.Status, store.Clip(res.Error, 300))
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "antigravity-cli",
+		ThreadID: threadID,
+		Channel:  "agy-cli-conversation",
+		Status:   "delivered",
+		Response: store.Clip(strings.TrimSpace(res.Response), 500),
+		SentAt:   store.Now(),
+	}, nil
+}
+
+func sendAgyApp(ctx context.Context, threadID, title, message string) (*SendResult, error) {
+	stdout, err := antigravity.SendAppMessage(ctx, threadID, title, message, false)
+	if err != nil {
+		return nil, err
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "antigravity-app",
+		ThreadID: threadID,
+		Channel:  "antigravity-sidecar-bridge",
+		Status:   "delivered",
+		Response: store.Clip(stdout, 500),
+		SentAt:   store.Now(),
+	}, nil
+}
+
+// ---- Unified Read & Send ----
+
+// Read returns the last N user/assistant turns of one thread in the named harness.
+func Read(harness, threadID string, turns int) (*ThreadContext, error) {
+	if turns <= 0 {
+		turns = 4
+	}
+	if turns > 12 {
+		turns = 12
+	}
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "codex":
+		return readCodex(threadID, turns)
+	case "claude-code", "claude":
+		return readClaude(threadID, turns)
+	case "antigravity-app":
+		return readAgy("antigravity-app", filepath.Join(homeDir(), ".gemini", "antigravity"), threadID, turns)
+	case "antigravity-cli", "agy":
+		return readAgy("antigravity-cli", filepath.Join(homeDir(), ".gemini", "antigravity-cli"), threadID, turns)
+	default:
+		return nil, fmt.Errorf("unknown harness %q (supported: codex, claude-code, antigravity-app, antigravity-cli)", harness)
+	}
+}
+
+// Send delivers a handoff message to an existing thread in the named harness.
+func Send(ctx context.Context, harness, threadID, title, message string) (*SendResult, error) {
+	threadID = strings.TrimSpace(threadID)
+	message = strings.TrimSpace(message)
+	if threadID == "" || message == "" {
+		return nil, fmt.Errorf("thread_id and message are required")
+	}
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "codex":
+		return sendCodex(ctx, threadID, message)
+	case "claude-code", "claude":
+		return sendClaude(ctx, threadID, message)
+	case "antigravity-cli", "agy":
+		return sendAgyCLI(ctx, threadID, message)
+	case "antigravity-app":
+		return sendAgyApp(ctx, threadID, title, message)
+	default:
+		return nil, fmt.Errorf("unknown harness %q (supported: codex, claude-code, antigravity-app, antigravity-cli)", harness)
+	}
+}
+
+func tailTurns(turns []Turn, maxTurns int) []Turn {
+	if len(turns) <= maxTurns {
+		return turns
+	}
+	return turns[len(turns)-maxTurns:]
+}
+
+var reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func isUUID(s string) bool { return reUUID.MatchString(s) }

@@ -1,0 +1,284 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/delty/landline/internal/emailwake"
+	"github.com/delty/landline/internal/store"
+)
+
+type spyAdapter struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (a *spyAdapter) Deliver(ag store.Agent, b store.Batch, evs []store.Event) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, ag.ID+":"+b.ID+":"+evs[0].Kind)
+	return nil
+}
+
+func (a *spyAdapter) list() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, len(a.calls))
+	copy(out, a.calls)
+	return out
+}
+
+func TestAddDotsUpgradesChatGPTAndStandalone(t *testing.T) {
+	e := start(t)
+	e.s.S.SetJSON("gmail.accounts", []string{"user@gmail.com"})
+	e.s.S.Set("ingress.url", "https://example.ts.net")
+
+	// Case 1: no chatgpt OAuth agent yet -> creates standalone dots email-wake agent.
+	code, out, _ := e.do("POST", "/v1/agents", "admin-secret", map[string]string{
+		"kind": "dots", "from_account": "user@gmail.com", "to_email": "user@gmail.com",
+	})
+	if code != 200 || out["oauth_connected"] != false {
+		t.Fatalf("standalone dots failed: %d %v", code, out)
+	}
+	if a := e.s.S.Agent("dots"); a == nil || a.Kind != emailwake.Kind || a.Config["product"] != "dots" || a.Config["subject_prefix"] != "Landline wake [dots]" {
+		t.Fatalf("standalone dots agent: %+v", a)
+	}
+	if sr, _ := out["sender_regex"].(string); sr != `^.*landline-wake@gmail\.com.*$` {
+		t.Fatalf("sender_regex=%q", sr)
+	}
+	if pr, _ := out["prompt"].(string); !strings.Contains(pr, `^Landline wake \[dots\]:.*$`) || !strings.Contains(pr, "/skill.md") || !strings.Contains(pr, "Check your Gmail connection first") {
+		t.Fatalf("dots prompt missing matcher/skill/gmail check: %q", pr)
+	}
+
+	// Case 2: existing chatgpt OAuth cloud agent -> upgrades chatgpt in place so batch_read matches OAuth identity.
+	e.s.S.SaveAgent(store.Agent{
+		ID: "chatgpt", Kind: "cloud", Name: "ChatGPT",
+		Scopes: "events:read email:read",
+		Config: map[string]string{"client_id": "https://chatgpt.com/oauth/test/client.json", "product": "chatgpt"},
+	}, "hash-cg")
+	code, out, _ = e.do("POST", "/v1/agents", "admin-secret", map[string]string{
+		"kind": "dots", "from_account": "user@gmail.com", "to_email": "user@gmail.com",
+	})
+	if code != 200 || out["oauth_connected"] != true {
+		t.Fatalf("upgrade chatgpt dots failed: %d %v", code, out)
+	}
+	cg := e.s.S.Agent("chatgpt")
+	if cg == nil || cg.Kind != "cloud" || cg.Config["wake_mode"] != emailwake.Kind || cg.Config["product"] != "dots" || cg.Config["client_id"] == "" {
+		t.Fatalf("upgraded chatgpt agent wrong: %+v", cg)
+	}
+}
+
+func TestAgentSendN2EcosystemRouting(t *testing.T) {
+	e := start(t)
+	ewSpy := &spyAdapter{}
+	whSpy := &spyAdapter{}
+	localSpy := &spyAdapter{}
+	e.s.P.Adapters[emailwake.Kind] = ewSpy
+	e.s.P.Adapters["webhook"] = whSpy
+	e.s.P.Adapters["claude-code"] = localSpy
+
+	// Register a cloud ChatGPT Dot (with wake_mode=email-wake), a webhook Grok Bot (minimal events:read), and a local Claude Code agent.
+	dotTok := e.agent("chatgpt", "events:read email:read")
+	cg := e.s.S.Agent("chatgpt")
+	cg.Kind = "cloud"
+	cg.Name = "ChatGPT (Dot)"
+	cg.Config = map[string]string{"product": "dots", "wake_mode": emailwake.Kind, "from_account": "u@gmail.com", "to_email": "u@gmail.com"}
+	e.s.S.SaveAgent(*cg, "")
+
+	grokTok := e.agent("grokbot", "events:read")
+	gb := e.s.S.Agent("grokbot")
+	gb.Kind = "webhook"
+	gb.Name = "Grok Bot"
+	gb.Config = map[string]string{"product": "grokbot", "url": "https://example.invalid/hook"}
+	e.s.S.SaveAgent(*gb, "")
+
+	claudeTok := e.agent("claude-code", "events:read email:read")
+	cc := e.s.S.Agent("claude-code")
+	cc.Kind = "claude-code"
+	cc.Name = "Claude Code"
+	e.s.S.SaveAgent(*cc, "")
+
+	// 1. Claude Code lists agents and sends a handoff to "dots" (alias -> chatgpt).
+	code, listRes, _ := e.do("POST", "/v1/tools/agents_list", claudeTok, map[string]any{})
+	if code != 200 {
+		t.Fatalf("agents_list: %d %v", code, listRes)
+	}
+	code, sendRes, _ := e.do("POST", "/v1/tools/agent_send", claudeTok, map[string]any{
+		"agent_id": "dots", "title": "Research check", "message": "Please summarize the thread.", "reply_harness": "claude-code", "reply_thread_id": "sess-123",
+	})
+	if code != 200 || sendRes["target_agent_id"] != "chatgpt" || sendRes["wake_channel"] != "email-wake" {
+		t.Fatalf("claude->dots agent_send failed: %d %v", code, sendRes)
+	}
+	batID, _ := sendRes["batch_id"].(string)
+	if len(ewSpy.list()) != 1 || !strings.HasPrefix(ewSpy.list()[0], "chatgpt:"+batID+":handoff") {
+		t.Fatalf("email-wake adapter not invoked for chatgpt dot: %v", ewSpy.list())
+	}
+
+	// 2. Dot reads its batch via batch_read and sees the full handoff + reply metadata.
+	code, readRes, _ := e.do("POST", "/v1/tools/batch_read", dotTok, map[string]any{"batch_id": batID})
+	if code != 200 {
+		t.Fatalf("dot batch_read failed: %d %v", code, readRes)
+	}
+	evs, _ := readRes["events"].([]any)
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 handoff event, got %v", evs)
+	}
+	ev0, _ := evs[0].(map[string]any)
+	if ev0["source"] != "agent" || ev0["kind"] != "handoff" || ev0["text"] != "Please summarize the thread." {
+		t.Fatalf("unexpected handoff event: %v", ev0)
+	}
+
+	// 3. Dot sends a handoff to "grok" (alias -> grokbot), and Grok Bot (with only events:read) reads it!
+	code, sendGrok, _ := e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{
+		"agent_id": "grok", "message": "Check X mentions",
+	})
+	if code != 200 || sendGrok["target_agent_id"] != "grokbot" || sendGrok["wake_channel"] != "webhook" {
+		t.Fatalf("dot->grokbot failed: %d %v", code, sendGrok)
+	}
+	grokBat, _ := sendGrok["batch_id"].(string)
+	if len(whSpy.list()) != 1 || !strings.HasPrefix(whSpy.list()[0], "grokbot:"+grokBat+":handoff") {
+		t.Fatalf("webhook adapter not invoked for grokbot: %v", whSpy.list())
+	}
+	code, grokRead, _ := e.do("POST", "/v1/tools/batch_read", grokTok, map[string]any{"batch_id": grokBat})
+	if code != 200 {
+		t.Fatalf("grokbot batch_read failed: %d %v", code, grokRead)
+	}
+
+	// 4. Grok Bot sends a handoff to "claude" (alias -> claude-code).
+	code, sendClaude, _ := e.do("POST", "/v1/tools/agent_send", grokTok, map[string]any{
+		"agent_id": "claude", "message": "Done checking mentions",
+	})
+	if code != 200 || sendClaude["target_agent_id"] != "claude-code" {
+		t.Fatalf("grokbot->claude failed: %d %v", code, sendClaude)
+	}
+
+	// 5. Self-route is rejected.
+	code, _, _ = e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{"agent_id": "dots", "message": "loop"})
+	if code != 400 {
+		t.Fatalf("expected 400 on self-route, got %d", code)
+	}
+
+	// Keep httptest referenced in case future subtests need it.
+	_ = httptest.NewRecorder
+	_ = http.StatusOK
+}
+
+// TestAgentSendAllN2Pairs verifies every single directed pair (6 x 6 = 36 combinations: 30 cross-agent
+// deliveries + 6 self-route rejections) across all 6 ecosystem agents: codex, claude-code, antigravity,
+// chatgpt (dots), grokbot, and muse.
+func TestAgentSendAllN2Pairs(t *testing.T) {
+	e := start(t)
+	spies := map[string]*spyAdapter{
+		"codex":       {},
+		"claude-code": {},
+		"antigravity": {},
+		"webhook":     {},
+		emailwake.Kind: {},
+	}
+	for k, sp := range spies {
+		e.s.P.Adapters[k] = sp
+	}
+
+	type spec struct {
+		id      string
+		kind    string
+		name    string
+		scopes  string
+		cfg     map[string]string
+		adapter string
+		alias   string
+	}
+	specs := []spec{
+		{"codex", "codex", "Codex", "events:read email:read", map[string]string{"thread_id": "t-codex"}, "codex", "codex"},
+		{"claude-code", "claude-code", "Claude Code", "events:read email:read", map[string]string{"thread_id": "t-cc"}, "claude-code", "claude"},
+		{"antigravity", "antigravity", "Antigravity", "events:read email:read", map[string]string{"thread_id": "t-agy"}, "antigravity", "agy"},
+		{"chatgpt", "cloud", "ChatGPT (Dot)", "events:read email:read", map[string]string{"product": "dots", "wake_mode": emailwake.Kind, "from_account": "u@example.com", "to_email": "u@example.com"}, emailwake.Kind, "dots"},
+		{"grokbot", "webhook", "Grok Bot", "events:read", map[string]string{"product": "grokbot", "url": "https://example.invalid/hook"}, "webhook", "grok"},
+		{"muse", emailwake.Kind, "Muse", "events:read", map[string]string{"product": "muse", "from_account": "u@gmail.com", "to_email": "mfmail@muse.ai"}, emailwake.Kind, "muse"},
+	}
+
+	tokens := map[string]string{}
+	for _, sp := range specs {
+		tok := e.agent(sp.id, sp.scopes)
+		ag := e.s.S.Agent(sp.id)
+		ag.Kind = sp.kind
+		ag.Name = sp.name
+		ag.Config = sp.cfg
+		e.s.S.SaveAgent(*ag, "")
+		tokens[sp.id] = tok
+	}
+
+	delivered := 0
+	selfRejected := 0
+	for _, src := range specs {
+		// Every agent must be able to discover all 6 agents via agents_list.
+		code, lr, _ := e.do("POST", "/v1/tools/agents_list", tokens[src.id], map[string]any{})
+		if code != 200 {
+			t.Fatalf("agents_list as %s: %d %v", src.id, code, lr)
+		}
+		if ags, _ := lr["agents"].([]any); len(ags) != len(specs) {
+			t.Fatalf("agents_list as %s: got %d agents, want %d", src.id, len(ags), len(specs))
+		}
+		for _, dst := range specs {
+			msg := "handoff " + src.id + " -> " + dst.id
+			code, res, _ := e.do("POST", "/v1/tools/agent_send", tokens[src.id], map[string]any{
+				"agent_id": dst.alias, "title": "Pair " + src.id + "->" + dst.id, "message": msg,
+			})
+			if src.id == dst.id {
+				if code != 400 {
+					t.Fatalf("self-route %s -> %s: got %d, want 400", src.id, dst.id, code)
+				}
+				selfRejected++
+				continue
+			}
+			if code != 200 || res["target_agent_id"] != dst.id {
+				t.Fatalf("pair %s -> %s (%s): %d %v", src.id, dst.id, dst.alias, code, res)
+			}
+			batID, _ := res["batch_id"].(string)
+			if batID == "" {
+				t.Fatalf("pair %s -> %s: empty batch_id", src.id, dst.id)
+			}
+			// Wait up to 1s for async local-thread adapters (codex, claude-code, antigravity).
+			wantPrefix := dst.id + ":" + batID + ":handoff"
+			found := false
+			for attempt := 0; attempt < 20; attempt++ {
+				for _, call := range spies[dst.adapter].list() {
+					if strings.HasPrefix(call, wantPrefix) {
+						found = true
+						break
+					}
+				}
+				if found {
+					break
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			if !found {
+				t.Fatalf("pair %s -> %s: adapter %s was not invoked for %s (got %v)", src.id, dst.id, dst.adapter, batID, spies[dst.adapter].list())
+			}
+			// Target reads its handoff via batch_read and acknowledges via batch_ack.
+			code, rd, _ := e.do("POST", "/v1/tools/batch_read", tokens[dst.id], map[string]any{"batch_id": batID})
+			if code != 200 {
+				t.Fatalf("pair %s -> %s: target batch_read failed: %d %v", src.id, dst.id, code, rd)
+			}
+			evs, _ := rd["events"].([]any)
+			if len(evs) != 1 || evs[0].(map[string]any)["text"] != msg {
+				t.Fatalf("pair %s -> %s: unexpected batch_read events: %v", src.id, dst.id, evs)
+			}
+			code, ack, _ := e.do("POST", "/v1/tools/batch_ack", tokens[dst.id], map[string]any{
+				"batch_id": batID, "outcome": "no_action", "note": "verified " + src.id + "->" + dst.id,
+			})
+			if code != 200 {
+				t.Fatalf("pair %s -> %s: target batch_ack failed: %d %v", src.id, dst.id, code, ack)
+			}
+			delivered++
+		}
+	}
+	if delivered != 30 || selfRejected != 6 {
+		t.Fatalf("matrix count: delivered=%d selfRejected=%d, want 30 and 6", delivered, selfRejected)
+	}
+}
