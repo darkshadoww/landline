@@ -18,20 +18,20 @@ import (
 var Modes = []struct{ ID, Label, Summary, Block string }{
 	{"none", "Notify only", "Summarizes important messages. Never drafts or sends.",
 		`## Mode: Notify only
-- Tell me what came in and why it matters. Keep it short.
-- Do not draft, send, pay, book, delete or change anything.
-- These rules win over my other instruction files.`},
+- Summarize what arrived and why it matters. Keep it short.
+- Never draft, send, pay, book, or delete anything.
+- Overrides proactive rules in other instruction files.`},
 	{"assist", "Assist", "Drafts replies and plans for you.",
 		`## Mode: Assist
-- Prepare the next step as a draft. Put the draft where I do that work.
-- Do not send, pay, book, delete or change anything for me. I do the last step.
-- These rules win over my other instruction files.`},
+- Prepare a draft or next-step plan where I do that work.
+- Never send, pay, book, or delete anything. I do the last step.
+- Overrides proactive rules in other instruction files.`},
 	{"act", "Act automatically", "Handles next steps within the permissions you grant on the Agents tab.",
 		`## Mode: Act automatically
-- Do the next step yourself: answer, book, file, pay or update within the permissions granted on the Agents tab. Continue until it is done or it needs me.
-- Follow my other instruction files for accounts, style and limits.
-- Ask me first when a fact is missing, or when a step cannot be undone and my wish is not clear.
-- Tell me what you did, and what is still open.`},
+- Complete the next step within the permissions granted on the Agents tab.
+- Follow my other instruction files for accounts, tools, style, and limits.
+- Ask first only when a fact is missing or an irreversible step is unclear.
+- Report what you did and what stays open.`},
 }
 
 // RuleSections and RuleCatalog are empty: which messages reach an agent is a matter of the decision model's

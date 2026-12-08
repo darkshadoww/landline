@@ -86,8 +86,13 @@ func (a Adapter) Deliver(agent store.Agent, batch store.Batch, events []store.Ev
 		bid, _ := json.Marshal(batch.ID)
 		body = []byte(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(tpl, `"{{notice}}"`, string(esc)), "{{notice}}", inner), "{{batch_id}}", string(bid[1:len(bid)-1])))
 	} else {
-		body, _ = json.Marshal(map[string]any{"type": "landline.batch", "batch_id": batch.ID, "agent": agent.ID, "mode": batch.Mode, "events": len(events),
-			"counts": counts, "text": notice, "message": notice, "api": a.PublicURL(), "attempt": batch.Attempts + 1})
+		apiURL := strings.TrimRight(a.PublicURL(), "/")
+		payload := map[string]any{"type": "landline.batch", "batch_id": batch.ID, "agent": agent.ID, "mode": batch.Mode, "events": len(events),
+			"counts": counts, "text": notice, "message": notice, "api": apiURL, "attempt": batch.Attempts + 1}
+		if apiURL != "" {
+			payload["skill_url"] = apiURL + "/skill.md"
+		}
+		body, _ = json.Marshal(payload)
 	}
 	req, err := http.NewRequest("POST", target.String(), bytes.NewReader(body))
 	if err != nil {

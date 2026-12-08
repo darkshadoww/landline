@@ -136,6 +136,20 @@ func TestDeliverSingleAccountInsertsAndAutoTrashesAfterRead(t *testing.T) {
 			t.Errorf("raw message missing %q:\n%s", want, raw)
 		}
 	}
+	parts := strings.SplitN(raw, "\r\n\r\n", 2)
+	if len(parts) != 2 {
+		t.Fatalf("missing MIME body separator:\n%s", raw)
+	}
+	bodyBytes, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(strings.TrimSpace(parts[1]), "\r\n", ""))
+	if err != nil {
+		t.Fatalf("decode MIME body: %v", err)
+	}
+	bodyText := string(bodyBytes)
+	for _, want := range []string{"https://example.ts.net/skill.md", "rules_read", "batch_read", "batch_ack"} {
+		if !strings.Contains(bodyText, want) {
+			t.Errorf("wake email body missing %q:\n%s", want, bodyText)
+		}
+	}
 
 	// Another agent calling batch_read must NOT trash chatgpt's synthetic wake message.
 	if trashed, err := ad.TrashWakeNow(context.Background(), "other-agent", "bat_123"); err != nil || trashed {

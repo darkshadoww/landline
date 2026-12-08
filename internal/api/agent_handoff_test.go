@@ -294,3 +294,57 @@ func TestAgentSendAllN2Pairs(t *testing.T) {
 		t.Fatalf("matrix count: delivered=%d selfRejected=%d, want 30 and 6", delivered, selfRejected)
 	}
 }
+
+func TestSkillEndpointEmbedsLiveRulesOnlyWhenLocalOrAuthenticated(t *testing.T) {
+	e := start(t)
+	tok := e.agent("muse", "events:read")
+	customRule := "## Mode: Notify only\n- Unique secret exception: prioritize billing alerts.\n"
+	code, _, _ := e.do("POST", "/v1/rules", "admin-secret", map[string]any{"text": customRule})
+	if code != 200 {
+		t.Fatalf("save rules: %d", code)
+	}
+
+	// 1. Public unauthenticated remote request must NOT expose private INSTRUCTIONS.md.
+	if pub := e.s.SkillWithRules("https://example.ts.net", false); strings.Contains(pub, "Unique secret exception") || !strings.Contains(pub, "rules_read") {
+		t.Fatalf("public skill leaked rules or omitted rules_read:\n%s", pub)
+	}
+
+	// 2. Authenticated request to /skill.md embeds the live rules automatically.
+	req, _ := http.NewRequest("GET", e.url+"/skill.md", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("X-Forwarded-For", "203.0.113.10")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf := new(strings.Builder)
+	b := make([]byte, 4096)
+	for {
+		n, rerr := resp.Body.Read(b)
+		if n > 0 {
+			buf.Write(b[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	got := buf.String()
+	if resp.StatusCode != 200 || !strings.Contains(got, "## Current user rules (live)") || !strings.Contains(got, "Unique secret exception") {
+		t.Fatalf("authenticated /skill.md did not embed live rules (HTTP %d):\n%s", resp.StatusCode, got)
+	}
+
+	// 3. All cloud setup prompts remain thin and point to /skill.md + rules_read.
+	for name, p := range map[string]string{
+		"dots_setup": DotsSetupPrompt("https://example.ts.net", "u@example.com", "u@example.com", true),
+		"dots_mcp":   DotsPrompt("https://example.ts.net"),
+		"muse":       MusePrompt("https://example.ts.net", false, "u@example.com", "mfmail@muse.ai"),
+		"grokbot":    GrokBotPrompt("https://example.ts.net", false),
+	} {
+		for _, want := range []string{"/skill.md", "rules_read", "batch_read", "batch_ack"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("%s prompt missing %q:\n%s", name, want, p)
+			}
+		}
+	}
+}

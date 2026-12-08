@@ -114,7 +114,7 @@ func TestSignatureVerifiesWithTheDocumentedFormula(t *testing.T) {
 	}
 	counts, _ := body["counts"].(map[string]any)
 	if body["type"] != "landline.batch" || body["batch_id"] != batch.ID || body["agent"] != a.ID || body["events"] != float64(3) || body["attempt"] != float64(3) ||
-		body["api"] != "https://landline.example.com" || body["text"] != codex.Notice(batch, events) || counts["imessage/people"] != float64(2) || counts["email/strangers"] != float64(1) {
+		body["api"] != "https://landline.example.com" || body["skill_url"] != "https://landline.example.com/skill.md" || body["text"] != codex.Notice(batch, events) || counts["imessage/people"] != float64(2) || counts["email/strangers"] != float64(1) {
 		t.Fatalf("default body: %s", r.body)
 	}
 	if strings.Contains(string(r.body), "PRIVATE") || strings.Contains(string(r.body), secret) {

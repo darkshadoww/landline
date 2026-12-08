@@ -234,7 +234,7 @@ func Notice(batch store.Batch, events []store.Event) string {
 		parts = append(parts, fmt.Sprintf("%d %s", n, k))
 	}
 	sort.Strings(parts)
-	return fmt.Sprintf("Landline wake. Batch %s has %d new event(s): %s. Call batch_read, handle them by my rules, then batch_ack.", batch.ID, len(events), strings.Join(parts, ", "))
+	return fmt.Sprintf("Landline wake. Batch %s has %d new event(s): %s. Read the landline-inbox skill, call rules_read and batch_read, handle by the user's live rules, then call batch_ack.", batch.ID, len(events), strings.Join(parts, ", "))
 }
 
 // WakePrompt is the concise wake message for an inbox thread that Landline runs (the ChatGPT app, the Claude session).
