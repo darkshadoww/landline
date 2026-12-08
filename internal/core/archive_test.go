@@ -235,7 +235,7 @@ func TestArchiveRules(t *testing.T) {
 		{"alarming words with no flag are no guard", skipArchive, func(_ *Pipeline, e *store.Event) {
 			e.Subject, e.Text = "Security alert", "We detected unauthorized access to your account."
 		}, 1, true},
-		{"mail in a conversation the user wrote in", skipArchive, sent, 1, false},
+		{"mail in a conversation the user wrote in", skipArchive, sent, 0, false},
 		{"a message that is not mail", skipArchive, func(_ *Pipeline, e *store.Event) { e.Source = "imessage" }, 1, false},
 		{"mail with no Gmail message id (an IMAP mailbox)", skipArchive, func(_ *Pipeline, e *store.Event) { delete(e.Meta, "gmail_id") }, 1, false},
 		{"mail with no account", skipArchive, func(_ *Pipeline, e *store.Event) { delete(e.Meta, "account") }, 1, false},
