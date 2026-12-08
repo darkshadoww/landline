@@ -1,6 +1,6 @@
 # Rules for agents that work on Landline
 
-Read `docs/SPEC.md` (what to build), `docs/STATUS.md` (what is verified) and `work/build/AGENTS.md` (ledger and cursor) before you change anything.
+Read `docs/ARCHITECTURE.md` (separation of responsibilities for triggers, wakes, skills, and rules), `docs/SPEC.md` (what to build), `docs/STATUS.md` (what is verified) and `work/build/AGENTS.md` (ledger and cursor) before you change anything.
 
 ## Running commands (strict)
 
