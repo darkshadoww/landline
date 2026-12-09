@@ -551,3 +551,46 @@ func (a Adapter) deliverInApp(bin, token, thread, notice string) error {
 	_, err = rt.turn(ctx, thread, notice)
 	return err
 }
+
+// SendToThread delivers a routed message to any existing Codex thread immediately.
+// If the thread is busy or open in the ChatGPT app (active writer), it injects via
+// thread/queue/add right away without waiting for the running turn to finish.
+func SendToThread(ctx context.Context, threadID, message string) (channel, status, response string, err error) {
+	bin := AppRuntime()
+	if bin == "" {
+		return "", "", "", errors.New("ChatGPT app Codex runtime not found")
+	}
+	a := Adapter{Timeout: 3 * time.Minute}
+	rt, err := a.startRT(ctx, bin, "")
+	if err != nil {
+		return "", "", "", err
+	}
+	defer rt.release(threadID)
+	if err := rt.call(ctx, "thread/resume", map[string]any{"threadId": threadID, "approvalPolicy": "never", "sandbox": "danger-full-access"}, nil); err != nil {
+		if activeWriter(err) {
+			id := make([]byte, 16)
+			rand.Read(id)
+			var q struct {
+				QueuedSubmission struct{ ID string } `json:"queuedSubmission"`
+			}
+			qerr := rt.call(ctx, "thread/queue/add", map[string]any{
+				"threadId":            threadID,
+				"clientUserMessageId": hex.EncodeToString(id),
+				"input":               []map[string]any{{"type": "text", "text": message}},
+			}, &q)
+			if qerr == nil && q.QueuedSubmission.ID != "" {
+				return "codex-app-queue", "delivered", "queued submission " + q.QueuedSubmission.ID, nil
+			}
+			if qerr != nil {
+				return "", "", "", fmt.Errorf("codex thread/queue/add failed: %w", qerr)
+			}
+			return "", "", "", errors.New("codex thread/queue/add returned no submission id")
+		}
+		return "", "", "", err
+	}
+	said, err := rt.turn(ctx, threadID, message)
+	if err != nil {
+		return "", "", "", err
+	}
+	return "codex-app-turn", "delivered", said, nil
+}

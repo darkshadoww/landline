@@ -41,6 +41,7 @@ When the user edits **What your agent does** (Mode or Exceptions) in the Landlin
 3. **Cross-agent handoffs (`agent_send` and `thread_send`):**
    - `agent_send` keeps the caller's `message` intact in `event.text`, attaches `meta.read_global_instructions`, and causes `batch_read` to return `handoff_instructions` reminding the receiving agent to read the user's global instruction files and installed skills before acting.
    - `thread_send` appends the same concise global-instructions reminder when routing directly into a local coding thread.
+   - **Immediate delivery to busy threads:** `thread_send` never waits for a busy receiving thread to become idle — it delivers right away (Codex app-server `thread/queue/add` or `codex queue`, Claude Code live tmux/iTerm2/Terminal TTY injection or direct resume, and Antigravity `agentapi send-message --as-user`). Routing instructions in `thread_send`, `Procedure`, and `/skill.md` must instruct agents to send right away rather than waiting or polling for idle.
 
 ## Per-agent wake compliance matrix
 

@@ -912,7 +912,7 @@ func (s *Server) baseTools() []toolBase {
 			func(a *store.Agent, args map[string]any) (any, error) {
 				return threads.Read(asStr(args["harness"]), asStr(args["thread_id"]), int(asInt(args["turns"])))
 			}},
-		{"thread_send", "Deliver a concise, metadata-only update to an existing local task thread that owns an incoming event. Never include raw email body, BCC, or attachments: pass verified event/Gmail IDs, sender, subject, timestamp, why that thread owns it, and the exact next step. Always read the target with thread_read first, and check thread_read again afterward to confirm receipt.",
+		{"thread_send", "Deliver a concise, metadata-only update to an existing local task thread that owns an incoming event. If the receiving thread is busy or running, do NOT wait for it to become idle — send the message right away (Landline injects or delivers immediately into busy Codex, Claude Code, and Antigravity threads). Never include raw email body, BCC, or attachments: pass verified event/Gmail IDs, sender, subject, timestamp, why that thread owns it, and the exact next step. Always read the target with thread_read first, and check thread_read again afterward to confirm receipt.",
 			obj(map[string]any{"harness": str("codex, claude-code, antigravity-app, or antigravity-cli"), "thread_id": str("Target thread or conversation id"), "title": str("Optional short title (for example: Gmail update: <subject>)"), "message": str("Metadata-only handoff message naming IDs, ownership reason, and next step")}, "harness", "thread_id", "message"), false, "events:read",
 			func(a *store.Agent, args map[string]any) (any, error) {
 				harness, tid := asStr(args["harness"]), asStr(args["thread_id"])

@@ -347,4 +347,21 @@ func TestSkillEndpointEmbedsLiveRulesOnlyWhenLocalOrAuthenticated(t *testing.T) 
 			}
 		}
 	}
+
+	// 4. Routing instructions in Procedure and thread_send tool explicitly say to send right away when busy.
+	if !strings.Contains(Procedure, "do NOT wait for it to become idle") {
+		t.Fatalf("Procedure missing immediate busy-thread routing rule")
+	}
+	foundTool := false
+	for _, tool := range e.s.baseTools() {
+		if tool.Name == "thread_send" {
+			foundTool = true
+			if !strings.Contains(tool.Description, "do NOT wait for it to become idle") {
+				t.Fatalf("thread_send description missing immediate busy-thread routing rule: %s", tool.Description)
+			}
+		}
+	}
+	if !foundTool {
+		t.Fatal("thread_send tool not found in baseTools")
+	}
 }

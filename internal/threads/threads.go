@@ -11,14 +11,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/delty/landline/internal/antigravity"
 	"github.com/delty/landline/internal/claudecode"
+	"github.com/delty/landline/internal/codex"
 	"github.com/delty/landline/internal/osx"
 	"github.com/delty/landline/internal/store"
 )
@@ -98,6 +102,9 @@ type SearchOpts struct {
 }
 
 func homeDir() string {
+	if h := os.Getenv("LANDLINE_AGENT_HOME"); h != "" {
+		return h
+	}
 	h, _ := os.UserHomeDir()
 	return h
 }
@@ -127,7 +134,7 @@ func DetectedHarnesses() []HarnessInfo {
 	if exists(claudeDir) || claudeBin != "" {
 		out = append(out, HarnessInfo{
 			ID:      "claude-code",
-			Label:   "Claude Code (CLI & idle app sessions)",
+			Label:   "Claude Code (CLI, iTerm2/tmux & app sessions)",
 			CanRead: exists(claudeDir),
 			CanSend: claudeBin != "",
 		})
@@ -562,11 +569,29 @@ func readCodex(id string, maxTurns int) (*ThreadContext, error) {
 }
 
 func sendCodex(ctx context.Context, threadID, message string) (*SendResult, error) {
-	bin := osx.CodexPath()
+	// 1. Prefer the ChatGPT app Codex runtime: injects right away via thread/queue/add
+	//    when the thread is busy/open (active writer), without waiting for the current turn.
+	if codex.AppRuntime() != "" {
+		if ch, st, resp, err := codex.SendToThread(ctx, threadID, message); err == nil {
+			return &SendResult{
+				OK:       true,
+				Harness:  "codex",
+				ThreadID: threadID,
+				Channel:  ch,
+				Status:   st,
+				Response: store.Clip(strings.TrimSpace(resp), 500),
+				SentAt:   store.Now(),
+			}, nil
+		}
+	}
+	bin := codex.AppRuntime()
+	if bin == "" {
+		bin = osx.CodexPath()
+	}
 	if bin == "" {
 		return nil, fmt.Errorf("Codex CLI not found on this Mac")
 	}
-	// Try `codex queue` first (wakes open threads in the ChatGPT app cleanly).
+	// 2. Try `codex queue` (delivers right away to open/busy Codex threads without waiting).
 	qcmd := osx.Command(ctx, bin, "queue", "--thread", threadID, "--message", message)
 	qcmd.Stdin = nil
 	var qout bytes.Buffer
@@ -577,12 +602,12 @@ func sendCodex(ctx context.Context, threadID, message string) (*SendResult, erro
 			Harness:  "codex",
 			ThreadID: threadID,
 			Channel:  "codex-queue",
-			Status:   "queued",
+			Status:   "delivered",
 			Response: store.Clip(strings.TrimSpace(qout.String()), 500),
 			SentAt:   store.Now(),
 		}, nil
 	}
-	// Fallback: resume idle CLI/app thread directly.
+	// 3. Fallback: resume idle CLI thread directly.
 	rcmd := osx.Command(ctx, bin, "exec", "resume", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", threadID, message)
 	rcmd.Stdin = nil
 	var rout bytes.Buffer
@@ -728,31 +753,178 @@ func inspectClaudeSession(path string, headBytes, tailBytes int64) (cwd, title, 
 	return cwd, strings.Join(strings.Fields(title), " "), strings.Join(strings.Fields(preview), " "), turns
 }
 
-func runningClaudeAgents() map[string]bool {
-	out := map[string]bool{}
-	// Inspect running processes directly instead of `claude agents`, which can block on an interactive workspace trust prompt.
-	b, err := osx.Quick(3*time.Second, "", "/bin/ps", "-ax", "-o", "args=")
-	if err != nil {
-		return out
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if !strings.Contains(line, "claude") {
-			continue
+// runningClaudeTTYs maps active Claude Code session IDs (and short prefixes) to their live /dev/tty path (or "" if headless).
+// It reads both ~/.claude/sessions/<pid>.json and running process args so every live session is found.
+func runningClaudeTTYs() map[string]string {
+	out := map[string]string{}
+	pidTTY := map[int]string{}
+	if b, err := osx.Quick(3*time.Second, "", "/bin/ps", "-ax", "-o", "pid=,tty=,args="); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			pid, err := strconv.Atoi(fields[0])
+			if err != nil {
+				continue
+			}
+			tty := ""
+			if fields[1] != "??" && fields[1] != "?" && fields[1] != "-" {
+				tty = fields[1]
+				if !strings.HasPrefix(tty, "/dev/") {
+					tty = "/dev/" + tty
+				}
+			}
+			pidTTY[pid] = tty
+			if !strings.Contains(strings.ToLower(line), "claude") {
+				continue
+			}
+			for i, f := range fields[2:] {
+				if (f == "--resume" || f == "-r") && i+3 < len(fields) && len(fields[i+3]) >= 8 {
+					out[fields[i+3]] = tty
+				} else if isUUID(f) {
+					out[f] = tty
+				}
+			}
 		}
-		fields := strings.Fields(line)
-		for i, f := range fields {
-			if (f == "--resume" || f == "-r") && i+1 < len(fields) && len(fields[i+1]) >= 8 {
-				out[fields[i+1]] = true
-			} else if isUUID(f) {
-				out[f] = true
+	}
+	sessDir := filepath.Join(homeDir(), ".claude", "sessions")
+	if entries, err := os.ReadDir(sessDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(sessDir, e.Name()))
+			if err != nil {
+				continue
+			}
+			var rec struct {
+				PID       int    `json:"pid"`
+				SessionID string `json:"sessionId"`
+			}
+			if json.Unmarshal(raw, &rec) != nil || rec.PID <= 0 || rec.SessionID == "" {
+				continue
+			}
+			if syscall.Kill(rec.PID, 0) != nil {
+				continue
+			}
+			if tty, ok := pidTTY[rec.PID]; ok {
+				out[rec.SessionID] = tty
 			}
 		}
 	}
 	return out
 }
 
+func findRunningClaudeTTY(threadID string) (tty string, running bool) {
+	all := runningClaudeTTYs()
+	if t, ok := all[threadID]; ok {
+		return t, true
+	}
+	for tok, t := range all {
+		if strings.HasPrefix(threadID, tok) || strings.HasPrefix(tok, threadID) {
+			return t, true
+		}
+	}
+	return "", false
+}
+
+func sendToTmuxTTY(ctx context.Context, targetTTY, message string) (string, bool) {
+	tmuxBin, err := exec.LookPath("tmux")
+	if err != nil {
+		return "", false
+	}
+	b, err := osx.Quick(3*time.Second, "", tmuxBin, "list-panes", "-a", "-F", "#{pane_id} #{pane_tty}")
+	if err != nil {
+		return "", false
+	}
+	paneID := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[1] == targetTTY {
+			paneID = f[0]
+			break
+		}
+	}
+	if paneID == "" {
+		return "", false
+	}
+	oneLine := strings.Join(strings.Fields(message), " ")
+	if err := osx.Command(ctx, tmuxBin, "send-keys", "-t", paneID, "-l", "--", oneLine).Run(); err != nil {
+		return "", false
+	}
+	time.Sleep(250 * time.Millisecond)
+	if err := osx.Command(ctx, tmuxBin, "send-keys", "-t", paneID, "Enter").Run(); err != nil {
+		return "", false
+	}
+	return "sent to tmux pane " + paneID + " (" + targetTTY + ")", true
+}
+
+func sendToITerm2TTY(ctx context.Context, targetTTY, message string) (string, bool) {
+	oneLine := strings.Join(strings.Fields(message), " ")
+	script := `on run argv
+	set targetTTY to item 1 of argv
+	set msgText to item 2 of argv
+	tell application "System Events"
+		if not (exists process "iTerm2") then return "NO_ITERM2"
+	end tell
+	tell application "iTerm2"
+		repeat with w in windows
+			repeat with t in tabs of w
+				repeat with s in sessions of t
+					if (tty of s) is targetTTY then
+						tell s to write text msgText newline NO
+						delay 0.35
+						tell s to write text "" newline YES
+						return "SENT"
+					end if
+				end repeat
+			end repeat
+		end repeat
+	end tell
+	return "NOT_FOUND"
+end run`
+	cmd := osx.Command(ctx, "/usr/bin/osascript", "-e", script, targetTTY, oneLine)
+	cmd.Stdin = nil
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "SENT" {
+		return "", false
+	}
+	return "sent to iTerm2 session (" + targetTTY + ")", true
+}
+
+func sendToTerminalAppTTY(ctx context.Context, targetTTY, message string) (string, bool) {
+	oneLine := strings.Join(strings.Fields(message), " ")
+	script := `on run argv
+	set targetTTY to item 1 of argv
+	set msgText to item 2 of argv
+	tell application "System Events"
+		if not (exists process "Terminal") then return "NO_TERMINAL"
+	end tell
+	tell application "Terminal"
+		repeat with w in windows
+			repeat with t in tabs of w
+				if (tty of t) is targetTTY then
+					do script msgText in t
+					return "SENT"
+				end if
+			end repeat
+		end repeat
+	end tell
+	return "NOT_FOUND"
+end run`
+	cmd := osx.Command(ctx, "/usr/bin/osascript", "-e", script, targetTTY, oneLine)
+	cmd.Stdin = nil
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "SENT" {
+		return "", false
+	}
+	return "sent to Terminal.app tab (" + targetTTY + ")", true
+}
+
 func searchClaude(terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
 	files := scanClaudeFiles(cutoff)
+	running := runningClaudeTTYs()
 	out := []Candidate{}
 	for _, fm := range files {
 		if exclude[fm.id] {
@@ -779,13 +951,17 @@ func searchClaude(terms []queryTerm, cutoff time.Time, exclude map[string]bool) 
 		if lastAt == "" {
 			lastAt, lastUnix = updStr, fm.mtime.Unix()
 		}
+		status := "idle"
+		if _, ok := running[fm.id]; ok {
+			status = "running"
+		}
 		out = append(out, Candidate{
 			Harness:         "claude-code",
 			ID:              fm.id,
 			Title:           store.Clip(title, 140),
 			Preview:         store.Clip(preview, 180),
 			Workspace:       cwd,
-			Status:          "idle",
+			Status:          status,
 			UpdatedAt:       updStr,
 			LastMessageAt:   lastAt,
 			LastTurnSnippet: snippet,
@@ -827,12 +1003,16 @@ func readClaude(id string, maxTurns int) (*ThreadContext, error) {
 	}
 	cwd, title, _, turns := inspectClaudeSession(p, 64<<10, 2<<20)
 	lastAt, _, _ := summarizeTurns(turns)
+	status := "idle"
+	if _, live := findRunningClaudeTTY(id); live {
+		status = "running"
+	}
 	return &ThreadContext{
 		Harness:       "claude-code",
 		ID:            id,
 		Title:         store.Clip(title, 140),
 		Workspace:     cwd,
-		Status:        "idle",
+		Status:        status,
 		LastMessageAt: lastAt,
 		TotalTurns:    len(turns),
 		Turns:         tailTurns(turns, maxTurns),
@@ -840,6 +1020,43 @@ func readClaude(id string, maxTurns int) (*ThreadContext, error) {
 }
 
 func sendClaude(ctx context.Context, threadID, message string) (*SendResult, error) {
+	// If the session is live in a terminal (tmux, iTerm2, or Terminal.app), inject immediately
+	// without waiting for it to become idle.
+	if tty, live := findRunningClaudeTTY(threadID); live && tty != "" {
+		if resp, ok := sendToTmuxTTY(ctx, tty, message); ok {
+			return &SendResult{
+				OK:       true,
+				Harness:  "claude-code",
+				ThreadID: threadID,
+				Channel:  "claude-tmux-tty",
+				Status:   "delivered",
+				Response: resp,
+				SentAt:   store.Now(),
+			}, nil
+		}
+		if resp, ok := sendToITerm2TTY(ctx, tty, message); ok {
+			return &SendResult{
+				OK:       true,
+				Harness:  "claude-code",
+				ThreadID: threadID,
+				Channel:  "claude-iterm2-tty",
+				Status:   "delivered",
+				Response: resp,
+				SentAt:   store.Now(),
+			}, nil
+		}
+		if resp, ok := sendToTerminalAppTTY(ctx, tty, message); ok {
+			return &SendResult{
+				OK:       true,
+				Harness:  "claude-code",
+				ThreadID: threadID,
+				Channel:  "claude-terminal-tty",
+				Status:   "delivered",
+				Response: resp,
+				SentAt:   store.Now(),
+			}, nil
+		}
+	}
 	bin := claudecode.Path()
 	if bin == "" {
 		return nil, fmt.Errorf("Claude Code CLI not found on this Mac")
@@ -847,12 +1064,6 @@ func sendClaude(ctx context.Context, threadID, message string) (*SendResult, err
 	p, err := findClaudeFile(threadID)
 	if err != nil {
 		return nil, err
-	}
-	running := runningClaudeAgents()
-	for tok := range running {
-		if strings.HasPrefix(threadID, tok) || tok == threadID {
-			return nil, fmt.Errorf("Claude Code session %s is currently running in the background; wait until it is idle before routing", threadID)
-		}
 	}
 	cwd, _, _, _ := inspectClaudeSession(p, 64<<10, 0)
 	if cwd == "" || !exists(cwd) {
