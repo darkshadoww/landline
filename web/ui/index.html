@@ -609,14 +609,21 @@ img.qr{width:220px;height:220px;image-rendering:pixelated;border:8px solid #fff;
       <div class="card" id="logCard" hidden>
         <div id="dmLog"></div>
       </div>
+      <div class="next"><button type="button" class="btn" data-go="power">Next: Keep awake</button></div>
+    </section>
+
+    <section id="v-power" role="tabpanel" hidden>
+      <div id="powerSlotOnboard"></div>
       <div class="next"><button type="button" class="btn" id="finishSetup">Finish setup</button></div>
     </section>
 
     <section id="v-settings" role="tabpanel" hidden>
       <div class="card"><h2>Health</h2><div id="problems"></div></div>
-      <div class="card" id="powerCard"><h2>Keep Mac awake</h2>
-        <div id="powerBox"><div class="empty">Loading…</div></div>
-        <div class="out" id="powerOut"></div>
+      <div id="powerSlotSettings">
+        <div class="card" id="powerCard"><h2>Keep Mac awake</h2>
+          <div id="powerBox"><div class="empty">Loading…</div></div>
+          <div class="out" id="powerOut"></div>
+        </div>
       </div>
       <div class="card" id="notifyCard"><h2>Notifications</h2>
         <div id="notifyBox"><div class="empty">Loading…</div></div>
@@ -766,8 +773,8 @@ const fmtWake=s=>{const t=String(s||"");
 // ---------- state & navigation ----------
 let st=null, cursor=null, logAfter=0, view="", prevView="dash";
 const seenEvents=new Set(), seenLogs=new Set();
-const VIEWS=["perms","sources","agents","rules","dash","settings"];
-let setupDone=false, restartingUntil=0;
+const VIEWS=["perms","sources","agents","rules","power","dash","settings"];
+let setupDone=false, restartingUntil=0, powerState=null;
 let refreshInFlight=false, mpInFlight=false, gcInFlight=false, rulesInFlight=false;
 const busyToggles=new Set();
 const sourceNotes={};
@@ -787,7 +794,8 @@ function navItems(){
       {v:"perms",step:"1",label:"Permissions",done:mpOK()},
       {v:"sources",step:"2",label:"Sources",done:!!(st&&st.sources.length)},
       {v:"agents",step:"3",label:"Agents",done:!!(st&&st.agents.length)},
-      {v:"rules",step:"4",label:"Rules",done:false}
+      {v:"rules",step:"4",label:"Rules",done:false},
+      {v:"power",step:"5",label:"Keep awake",done:!!(powerState&&powerState.config&&powerState.config.enabled)}
     ];
   }
   return [
@@ -835,6 +843,11 @@ function cleanupTabTimers(nextView){
   }
 }
 
+function mountPowerCard(slotId){
+  const card=$("#powerCard"), slot=$("#"+slotId);
+  if(card&&slot&&card.parentElement!==slot) slot.appendChild(card);
+}
+
 function show(v){
   if(v==="debug") v="settings";
   if(!VIEWS.includes(v)) v=setupDone?"dash":"sources";
@@ -848,8 +861,9 @@ function show(v){
   if(v==="sources") renderSourcesTab();
   if(v==="agents"){loadDetect().then(()=>renderAgents());renderAgents()}
   if(v==="rules"){loadRules();loadDM()}
+  if(v==="power"){mountPowerCard("powerSlotOnboard");loadPower()}
   if(v==="dash"){loadSends();refresh()}
-  if(v==="settings"){loadRet();loadPower();loadNotify();loadThreadHarnesses();renderAppInfo();refresh()}
+  if(v==="settings"){mountPowerCard("powerSlotSettings");loadRet();loadPower();loadNotify();loadThreadHarnesses();renderAppInfo();refresh()}
   window.scrollTo(0,0);
 }
 $("#settingsBtn").onclick=()=>{if(view==="settings") show(prevView||(setupDone?"dash":"sources")); else show("settings")};
@@ -3228,6 +3242,8 @@ async function loadPower(){
 
 function renderPower(j){
   const box=$("#powerBox"); if(!box||!j) return;
+  powerState=j;
+  if(!setupDone) renderNav();
   const c=j.config||{};
   const b=j.battery||{};
   const enabled=!!c.enabled;
@@ -3439,6 +3455,7 @@ document.addEventListener("visibilitychange",()=>{
   if(view==="perms") loadMP().then(()=>{drawMP();renderNav()});
   if(view==="sources"){loadGcloud();if(!gmPoll) renderGmail()}
   if(view==="rules") loadRules(true);
+  if(view==="power"||view==="settings") loadPower();
 });
 
 (async()=>{
@@ -3450,6 +3467,7 @@ document.addEventListener("visibilitychange",()=>{
   await loadMP();
   loadHealAgents();
   loadDetect();
+  if(!setupDone) loadPower();
   renderNav();
   $("#finishSetup").onclick=async()=>{await markSetupDone();show("dash")};
 

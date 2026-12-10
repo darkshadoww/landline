@@ -123,12 +123,13 @@ Your AI apps can write code, plan trips, and research anything — but they cann
 
 ### 2. Finish Setup in the App
 
-Follow the four tabs in the Landline window:
+Follow the five tabs in the Landline window:
 
 1. **Permissions:** Drag `Landline.app` into **System Settings → Privacy & Security → Full Disk Access**, grant **Contacts**, enable **Start at login**, and optionally allow **Automation (Messages)** if you want agents to send texts.
 2. **Sources:** Verify iMessage, Calls, and Contacts are green. Connect **Gmail API** (recommended) or **IMAP**, and optionally link **WhatsApp**.
 3. **Agents:** Click any Mac agent (**Claude Code**, **Codex**, **Antigravity**) for 1-click instant wake setup. For cloud agents (**OpenAI Dots**, **Grok Bot**, **Muse**, **ChatGPT**, **Claude.ai**), turn on **Public address** (Tailscale Funnel recommended) and paste the setup prompt.
 4. **Rules:** Pick your mode (**Notify only**, **Assist**, or **Act automatically**), edit your plain-text rules, and optionally turn on the **Noise filter**.
+5. **Keep awake:** Optionally keep your Mac awake while Landline runs, set a battery safety floor (5% to 80%), and optionally allow closed-lid operation.
 
 <details>
 <summary><strong>Prefer the CLI or building from source? (Developers)</strong></summary>
