@@ -149,7 +149,7 @@ func TestListedReadsTheEntryNameNotAPath(t *testing.T) {
 		"Configured MCP servers:\n\n○ landline: /usr/bin/true mcp --agent gemini-cli (stdio) - Disabled":                                                  true,
 		"No MCP servers configured yet. Try `codex mcp add my-tool -- my-command`.":                                                                       false,
 		"No MCP servers configured. Use `claude mcp add` to add a server.":                                                                                false,
-		"notes: /Users/me/delty-inc/landline/bin/tool serve - ✓ Connected":                                                                                false,
+		"notes: /Users/me/projects/landline/bin/tool serve - ✓ Connected":                                                                                false,
 		"Name   Command                         Args\nother  /Users/me/landline/bin/landline  mcp":                                                        false,
 		"": false,
 	} {

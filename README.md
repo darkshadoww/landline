@@ -225,12 +225,11 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contributor guide. Quick s
 
 ## Documentation
 
-- [Architecture & Spec](./docs/SPEC.md)
+- [Architecture & Responsibilities](./docs/ARCHITECTURE.md)
+- [Product Specification](./docs/SPEC.md)
 - [Verification Status](./docs/STATUS.md)
 - [Routing & Permissions](./docs/ROUTING.md)
-- [Agent Probe & Test Results](./docs/TEST-RESULTS.md)
 - [Corner Cases](./docs/CORNER-CASES.md)
-- [Engineering Learnings](./docs/LEARNINGS.md)
 
 ## License
 

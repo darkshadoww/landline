@@ -25,7 +25,7 @@ import (
 )
 
 // Landline is its own OAuth 2.1 authorization server. There is no account with anyone else.
-// What the agent clients need was measured with the probe (docs/TEST-RESULTS.md): dynamic registration and
+// What the agent clients need was measured with the probe: dynamic registration and
 // client ID metadata documents, PKCE S256 with public clients, the `resource` parameter, both metadata paths,
 // and a consent step that works in a popup and in a full-page redirect.
 // Consent is a native dialog on the Mac, so a person who only has the URL cannot approve anything.

@@ -1,6 +1,6 @@
 # Which messages wake an agent, and what an agent may do
 
-Data behind this: [research/routing-data.md](./research/routing-data.md), measured on our own Mac. That file describes the first design (categories with an action for each). This page describes the current two-layer design.
+This page describes Landline's two-layer routing and permissions design.
 
 ## The two-layer model
 

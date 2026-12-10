@@ -16,7 +16,7 @@ import (
 
 // DefaultRepoURL is the repository that self-healing sessions check out to prepare a PR.
 // Override with LANDLINE_REPO_URL when running against a fork or internal mirror.
-const DefaultRepoURL = "https://github.com/delty-inc/landline"
+const DefaultRepoURL = "https://github.com/darkshadoww/landline"
 
 type codingAgent struct {
 	ID    string `json:"id"`
