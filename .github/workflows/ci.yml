@@ -48,4 +48,4 @@ jobs:
             ./internal/threads \
             ./internal/wa \
             ./internal/webhook
-          go test -race -run 'TestAddDots|TestAgentSend|TestMacPermissions|TestMacEndpoints|TestRetention|TestMacPower' ./internal/api
+          go test -race -run 'TestAddDots|TestAgentSend|TestSkillEndpoint|TestMacPermissions|TestMacEndpoints|TestRetention|TestMacPower' ./internal/api

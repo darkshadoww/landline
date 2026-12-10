@@ -334,18 +334,45 @@ func TestSkillEndpointEmbedsLiveRulesOnlyWhenLocalOrAuthenticated(t *testing.T) 
 		t.Fatalf("authenticated /skill.md did not embed live rules (HTTP %d):\n%s", resp.StatusCode, got)
 	}
 
-	// 3. All cloud setup prompts remain thin and point to /skill.md + rules_read.
+	// 3. All cloud setup and schedule prompts remain thin shims: point to /skill.md + rules_read
+	// and never duplicate Mode, triage, or routing rules.
 	for name, p := range map[string]string{
 		"dots_setup": DotsSetupPrompt("https://example.ts.net", "u@example.com", "u@example.com", true),
 		"dots_mcp":   DotsPrompt("https://example.ts.net"),
 		"muse":       MusePrompt("https://example.ts.net", false, "u@example.com", "mfmail@muse.ai"),
 		"grokbot":    GrokBotPrompt("https://example.ts.net", false),
+		"scheduled":  ScheduledCheckPrompt("https://example.ts.net"),
 	} {
 		for _, want := range []string{"/skill.md", "rules_read", "batch_read", "batch_ack"} {
 			if !strings.Contains(p, want) {
 				t.Errorf("%s prompt missing %q:\n%s", name, want, p)
 			}
 		}
+		for _, forbid := range []string{"Notify only", "Act automatically", `email_label(status=`, "action_required", "do NOT wait for it to become idle"} {
+			if strings.Contains(p, forbid) {
+				t.Errorf("%s prompt violates thin-shim rule by embedding %q:\n%s", name, forbid, p)
+			}
+		}
+	}
+
+	// 3b. /skill.md keeps Procedure as the single canonical workflow (no duplicated triage or routing prose).
+	skillDoc := e.s.Skill("https://example.ts.net")
+	if strings.Contains(skillDoc, "## Gmail triage labels") {
+		t.Errorf("/skill.md still duplicates the Gmail triage labels section outside Procedure")
+	}
+	if _, after, ok := strings.Cut(skillDoc, "## Cross-thread routing"); ok {
+		if strings.Contains(after, "do NOT wait for it to become idle") {
+			t.Errorf("/skill.md duplicates busy-thread routing prose under Cross-thread routing")
+		}
+	}
+	if n := strings.Count(skillDoc, "do NOT wait for it to become idle"); n != 2 {
+		t.Errorf("/skill.md mentions busy-thread routing %d times, want 2 (once in Procedure, once in thread_send tool description)", n)
+	}
+	if !strings.Contains(skillDoc, "gather context (step 3)") {
+		t.Errorf("/skill.md table should reference gather context (step 3)")
+	}
+	if !strings.Contains(skillDoc, "call rules_read and batches_pending") {
+		t.Errorf("/skill.md scheduled check must instruct calling rules_read")
 	}
 
 	// 4. Routing instructions in Procedure and thread_send tool explicitly say to send right away when busy.

@@ -578,7 +578,7 @@ func agentsAdd(args []string) {
 		if res.Token != "" {
 			say("  Shown once. Store both in your receiver's secret store:")
 			fmt.Printf("LANDLINE_TOKEN=%s\nLANDLINE_SIGNING_SECRET=%s\n", res.Token, res.Signing)
-			say("  Verify each POST: header Landline-Signature is t=<unix>,v1=<hex HMAC-SHA256 of \"<t>.<body>\">. Read the batch with POST /v1/tools/batch_read.")
+			say("  Verify each POST: header Landline-Signature is t=<unix>,v1=<hex HMAC-SHA256 of \"<t>.<body>\">. Fetch GET /skill.md (with your Bearer token for live rules) and call POST /v1/tools/rules_read, /v1/tools/batch_read, and /v1/tools/batch_ack.")
 		}
 	case "grokbot":
 		aid := firstNonEmpty(*id, kind)
@@ -652,11 +652,24 @@ func agentsAdd(args []string) {
 				fix("landline ingress tailscale     (a public address)")
 				os.Exit(3)
 			}
-			msg := api.DotsPrompt(base)
+			var dp struct {
+				Prompt       string   `json:"prompt"`
+				FromAccounts []string `json:"from_accounts"`
+			}
+			call("GET", "/v1/dots-prompt", nil, &dp)
+			msg := dp.Prompt
+			if msg == "" || len(dp.FromAccounts) == 0 {
+				msg = api.DotsPrompt(base)
+			}
 			fmt.Println(msg)
 			copyIfInteractive(msg)
-			say("\n  Paste the message above into your Dot. Approve the Landline prompt on this Mac when it appears.")
-			say("  The Dot then subscribes to landline.batch_ready, and Landline sends it a signed push for each batch.")
+			if len(dp.FromAccounts) > 0 {
+				say("\n  Paste the message above into your Dot. Approve the Landline prompt on this Mac when it appears.")
+				say("  Landline inserts archived, auto-trashed Gmail wake notices so your Dot wakes automatically.")
+			} else {
+				say("\n  Paste the message above into your Dot. Approve the Landline prompt on this Mac when it appears.")
+				say("  The Dot then subscribes to landline.batch_ready, and Landline sends it a signed push for each batch.")
+			}
 		} else {
 			k := cloudKinds[kind]
 			copyIfInteractive(base + "/mcp")
@@ -696,7 +709,7 @@ func agentsAdd(args []string) {
 						return
 					}
 					say("\n  %s has no wake. Give it this as a scheduled task (hourly is the shortest most apps allow):", a.Name)
-					fmt.Println("Check Landline: call batches_pending. For each batch call batch_read, handle it by my rules, then batch_ack. If there are no batches, say nothing.")
+					fmt.Println(api.ScheduledCheckPrompt(base))
 					return
 				}
 			}

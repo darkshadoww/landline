@@ -658,7 +658,7 @@ func (s *Server) baseTools() []toolBase {
 				}
 				return map[string]any{"batches": out, "truncated": len(out) >= 50}, nil
 			}},
-		{"batch_read", "Read every event of one batch. Call it first on a Landline wake notice. An email with text_withheld: true has no text here: read it with your own mail tool. For events outside a batch use events_since." + untrusted,
+		{"batch_read", "Read every event of one batch after calling rules_read on a Landline wake notice. An email with text_withheld: true has no text here: read it with your own mail tool. For events outside a batch use events_since." + untrusted,
 			obj(map[string]any{"batch_id": str("The batch id from the wake notice or from batches_pending")}, "batch_id"), true, "events:read",
 			func(a *store.Agent, args map[string]any) (any, error) {
 				b := s.S.Batch(fmt.Sprint(args["batch_id"]))
