@@ -1569,6 +1569,20 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
 
 var reGateArchiveSection = regexp.MustCompile(`(?im)^\s*##\s+archive\b`)
 
+// withDefaultArchive ensures personal and work mail default to Auto-archive On when the user has not explicitly configured them yet.
+func withDefaultArchive(cfg gate.Config) gate.Config {
+	out := cfg
+	arch := map[string]bool{
+		gate.PresetEmailPersonal: true,
+		gate.PresetEmailWork:     true,
+	}
+	for k, v := range cfg.Archive {
+		arch[k] = v
+	}
+	out.Archive = arch
+	return out
+}
+
 func (s *Server) gateCfg(w http.ResponseWriter, r *http.Request) {
 	var cfg gate.Config
 	s.S.GetJSON("gate.config", &cfg)
@@ -1582,7 +1596,12 @@ func (s *Server) gateCfg(w http.ResponseWriter, r *http.Request) {
 			cfg.Enabled = false
 		default:
 			var archiveCopy map[string]bool
-			if len(cfg.Archive) > 0 {
+			if cfg.Archive == nil {
+				archiveCopy = map[string]bool{
+					gate.PresetEmailPersonal: true,
+					gate.PresetEmailWork:     true,
+				}
+			} else {
 				archiveCopy = map[string]bool{}
 				for k, v := range cfg.Archive {
 					archiveCopy[k] = v
@@ -1604,7 +1623,7 @@ func (s *Server) gateCfg(w http.ResponseWriter, r *http.Request) {
 		for k, name := range map[string]string{"archive_personal": gate.PresetEmailPersonal, "archive_work": gate.PresetEmailWork} {
 			if v, ok := in[k]; ok { // skipped mail of this kind of mailbox also leaves the inbox
 				if cfg.Archive == nil {
-					cfg.Archive = map[string]bool{}
+					cfg = withDefaultArchive(cfg)
 				}
 				cfg.Archive[name] = v == "true"
 			}
@@ -1706,6 +1725,9 @@ func (s *Server) gatePromptViews(cfg gate.Config) []map[string]any {
 
 // gateView is the state of the decision model for the dashboard and the command line. It never holds the key.
 func (s *Server) gateView(cfg gate.Config) map[string]any {
+	if cfg.Archive == nil && !cfg.Enabled {
+		cfg = withDefaultArchive(cfg)
+	}
 	key, _ := osx.GetSecret("gate:key")
 	providers := []map[string]any{}
 	for _, id := range gate.DecisionOrder {
@@ -1743,11 +1765,15 @@ func (s *Server) gatePrompts(w http.ResponseWriter, r *http.Request) {
 	var cfg gate.Config
 	s.S.GetJSON("gate.config", &cfg)
 	v := s.gateView(cfg)
+	arch := cfg.Archive
+	if arch == nil && !cfg.Enabled {
+		arch = withDefaultArchive(cfg).Archive
+	}
 	writeJSON(w, 200, map[string]any{
 		"prompts":             v["prompts"],
 		"gmail_api_connected": v["gmail_api_connected"],
 		"connected":           v["connected"],
-		"archive":             cfg.Archive,
+		"archive":             arch,
 	})
 }
 

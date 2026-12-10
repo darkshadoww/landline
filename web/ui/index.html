@@ -1926,9 +1926,11 @@ function hasGmailApiConnected(){
   return !!((st&&st.gmail&&st.gmail.length)||(gm&&gm.accounts&&gm.accounts.length));
 }
 
+const PR_TAB_ORDER={"email-personal":0,"email-work":1,"messages":2};
+
 function drawPrompts(){
   const box=$("#dmPrompts"); if(!dm||!box) return;
-  const tabs=(dm.prompts||[]).filter(p=>(dm.connected||{})[p.name]);
+  const tabs=(dm.prompts||[]).filter(p=>(dm.connected||{})[p.name]).sort((a,b)=>(PR_TAB_ORDER[a.name]??9)-(PR_TAB_ORDER[b.name]??9));
   $("#prCard").hidden=!tabs.length;
   const logCard=$("#logCard"); if(logCard) logCard.hidden=!tabs.length;
   if(!tabs.length) return;

@@ -499,6 +499,25 @@ func TestSM05JSONBooleansAndNewEndpoints(t *testing.T) {
 		}
 	}
 
+	// Fresh /v1/gate defaults Auto-archive On for personal and work mail; toggling one off keeps the other On.
+	code, freshGate, _ := e.do("GET", "/v1/gate", "admin-secret", nil)
+	if code != 200 {
+		t.Fatalf("GET /v1/gate: %d %v", code, freshGate)
+	}
+	freshArch, _ := freshGate["config"].(map[string]any)["archive"].(map[string]any)
+	if freshArch[gate.PresetEmailPersonal] != true || freshArch[gate.PresetEmailWork] != true {
+		t.Fatalf("fresh gate must default archive on for email presets, got %v", freshArch)
+	}
+	code, _, _ = e.do("POST", "/v1/gate", "admin-secret", map[string]any{"caps_only": true, "archive_personal": false})
+	if code != 200 {
+		t.Fatalf("toggle archive_personal off: %d", code)
+	}
+	var toggledCfg gate.Config
+	e.s.S.GetJSON("gate.config", &toggledCfg)
+	if toggledCfg.Archive[gate.PresetEmailPersonal] || !toggledCfg.Archive[gate.PresetEmailWork] {
+		t.Fatalf("expected personal=false work=true after toggling personal off, got %+v", toggledCfg.Archive)
+	}
+
 	// POST /v1/gate preserves Archive and validates before writing Keychain.
 	e.s.S.SetJSON("gate.config", gate.Config{Archive: map[string]bool{gate.PresetEmailPersonal: true}})
 	code, _, _ = e.do("POST", "/v1/gate", "admin-secret", map[string]any{"provider": "bogus", "key": "must-not-be-saved"})
