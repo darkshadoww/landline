@@ -202,12 +202,29 @@ Check `GET /v1/gate`. If `enabled` is already `true`, leave it untouched. Otherw
 
 ## 5. Wave 2: Single Batched Human Checklist (Async Unlock)
 
-Inspect `/v1/permissions`, `/v1/status`, `/v1/gmail`, `/v1/gate`, and `/v1/ingress`. Collect **only** the items that still need a human click or decision, pre-open the exact panes/windows upfront, and present **ONE** numbered checklist so the user can do them all in one pass:
+Inspect `/v1/permissions`, `/v1/status`, `/v1/gmail`, `/v1/gate`, and `/v1/ingress`. Collect **only** the items that still need a human click or decision, **open every required pane, app, and URL via CLI/API upfront** so the user never has to hunt for settings, and present **ONE** numbered checklist so the user can complete them all asynchronously:
 
-1. **Pre-open panes only for missing grants:**
-   - If `full_disk_access.granted == false`: call `api_post /v1/permissions/open '{"pane":"full_disk_access"}'` and `api_post /v1/permissions/reveal '{}'`.
-   - If `contacts.granted == false`: call `api_post /v1/permissions/request '{"service":"contacts"}'`.
-   - If Gmail API or WhatsApp still needs sign-in/QR: open Landline dashboard (`"/Applications/Landline.app/Contents/MacOS/landline" open`).
+1. **Open everything needed via CLI/API upfront (only for missing/red items):**
+   ```bash
+   # Full Disk Access pane + Finder highlighting Landline.app (only if full_disk_access.granted == false)
+   api_post /v1/permissions/open '{"pane":"full_disk_access"}'
+   api_post /v1/permissions/reveal '{}'
+
+   # Contacts permission prompt (only if contacts.granted == false)
+   api_post /v1/permissions/request '{"service":"contacts"}'
+
+   # Landline dashboard (auto-authenticated via CLI) for Gmail API OAuth / WhatsApp QR
+   "/Applications/Landline.app/Contents/MacOS/landline" open
+
+   # Tailscale app (only if installed but not signed in, and user wants cloud agents or Gmail Push)
+   open -a Tailscale
+
+   # Provider API key page (only if Noise filter is still off and no key was found in ~/.env;
+   # read the exact key_url from GET /v1/gate -> providers[].key_url and open it)
+   open "<provider-key-url>"
+   ```
+   - Also open any CLI login URL or desktop app via `open` when needed (for example `open -a ChatGPT`, `open -a Claude`, or any Tailscale Funnel admin URL printed by `tailscale funnel`).
+   - When the user opts into closed-lid wake, call `api_post /v1/power/authorize-closed-lid '{}'` directly to pop the native macOS Touch ID / password prompt.
 2. **Present ONE short checklist of ONLY the unchecked items**, clearly separated into **Required** vs **Optional**:
    - **Required (if red):**
      - `Full Disk Access`: Drag `Landline.app` from Finder into the open System Settings window and toggle it On.
