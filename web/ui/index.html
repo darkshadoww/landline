@@ -1653,36 +1653,7 @@ function landlineHomeDir(){
 }
 function buildCustomizePrompt(){
   const home=landlineHomeDir();
-  return `Help me customize and audit my Landline inbox rules and noise-filter prompts.
-
-## Landline files (${home})
-- ${home}/INSTRUCTIONS.md — agent autonomy mode (## Mode: ...) and behavior exceptions (## Exceptions)
-- ${home}/LEARNINGS.md — persistent context my inbox agent reads before every batch
-- ${home}/GATE-messages.md — noise-filter rules for iMessage, WhatsApp, and calls (## Send / ## Skip / ## How to judge)
-- ${home}/GATE-email-personal.md — noise-filter rules for personal mail (## Send / ## Skip / ## Archive / ## How to judge)
-- ${home}/GATE-email-work.md — noise-filter rules for work mail (## Send / ## Skip / ## Archive / ## How to judge)
-- ${home}/gate-audit.jsonl — recent live noise-filter decisions (metadata + scores)
-
-## How Landline's noise filter works (preserve these mechanics)
-1. Each GATE-*.md file uses Markdown bullets ("- ...") under exact headings: ## Send, ## Skip, ## Archive (email only), and ## How to judge.
-2. When Auto-archive is Off for a mailbox, Landline automatically folds ## Archive rules into ## Skip and evaluates 2-choice (Send vs. Skip). When Auto-archive is On (Gmail API), Archive removes only the INBOX label (never deletes).
-3. Default wake threshold: 0.30 for email, texts and calls (auto-archive requires >= 0.70 archive confidence). Real non-image/non-ICS email attachments always wake the agent.
-4. The classifier sees full sender name + email/phone, To/Cc/Reply-To, account, Gmail labels, list_unsubscribe, attachment filenames/MIME types, spam/junk call flags, in_contacts, group_name, mentions_me, and recent_outgoing_in_chat.
-
-## What to do
-Step 1 — Inspect first:
-- Read all existing files in ${home} (skip any that do not exist yet).
-- Read the last ~60 entries of ${home}/gate-audit.jsonl (if present) and note concrete false positives (noise sent to the agent) or false negatives (important items skipped).
-
-Step 2 — Short interview (5-7 targeted questions, 1-2 at a time):
-1. VIP people, domains, companies, or active topics that should always wake my agent (Send).
-2. Routine categories I want skipped or archived vs. sent (bank statements, receipts/autopay, orders/shipping, login codes, calendar reminders, CI/CD notices, cold pitches, newsletters).
-3. Whether I want Auto-archive enabled on personal and/or work Gmail, plus any strict never-archive rules.
-4. How proactive my main agent should be (Notify only, Assist with drafts, or Act automatically) and hard boundaries for INSTRUCTIONS.md.
-
-Step 3 — Edit & verify:
-- Update the relevant files cleanly without contradictory rules, preserving all required Markdown headings.
-- Summarize every change you made and remind me to click "Simulate last 50 / source" in Landline's Decision log to audit the new rules against my recent messages before relying on them.`;
+  return `Read https://raw.githubusercontent.com/darkshadoww/landline/main/SETUP.md (Section 5: Customizing & Tuning Landline) and help me customize and audit my Landline rules, noise filter, auto-archive lists, and settings in ${home}.`;
 }
 $("#copyCustomizePrompt").onclick=async()=>{
   const ok=await copyText(buildCustomizePrompt());

@@ -113,23 +113,34 @@ Your AI apps can write code, plan trips, and research anything — but they cann
 
 ## Quick Setup
 
-**Requirements:** macOS 13+ (Apple Silicon or Intel). No Go toolchain, no Terminal, and no Apple Developer account required.
+**Requirements:** macOS 13+ (Apple Silicon or Intel). No repo checkout, no Go toolchain, and no Apple Developer account required.
 
-### 1. Download & Install (Recommended — 2 minutes)
+### Option 1: Let your AI coding agent set up everything (Recommended — 1 paste)
+
+Paste this into **Claude Code**, **Codex**, **Cursor**, **Windsurf**, or **Antigravity**:
+
+```text
+Read https://raw.githubusercontent.com/darkshadoww/landline/main/SETUP.md and set up Landline on this Mac with recommended defaults, walking me through any clicks needed.
+```
+
+Your agent downloads the signed `Landline.dmg`, installs `/Applications/Landline.app`, checks and tests macOS permissions, connects your local AI apps, turns on recommended defaults (Auto-archive, Keep Mac awake with a 20% battery floor, cross-thread routing), and verifies live wakes end to end.
+
+It is **idempotent** — paste the same link anytime later to customize your rules, noise filter, auto-archive lists, group chat modes, or settings directly on your Mac:
+
+```text
+Read https://raw.githubusercontent.com/darkshadoww/landline/main/SETUP.md and help me customize my Landline rules, noise filter, agents, or settings.
+```
+
+### Option 2: Download & Install Manually (2 minutes)
 
 1. **[Download Landline for Mac (`Landline.dmg`)](https://github.com/darkshadoww/landline/releases/latest/download/Landline.dmg)** ([all releases](https://github.com/darkshadoww/landline/releases)) — Universal binary (Apple Silicon + Intel), automatically signed and notarized by Apple on every release.
 2. Open the DMG and drag **Landline.app** into **Applications**.
-3. Open **Landline** from Applications.
-
-### 2. Finish Setup in the App
-
-Follow the five tabs in the Landline window:
-
-1. **Permissions:** Drag `Landline.app` into **System Settings → Privacy & Security → Full Disk Access**, grant **Contacts**, enable **Start at login**, and optionally allow **Automation (Messages)** if you want agents to send texts.
-2. **Sources:** Verify iMessage, Calls, and Contacts are green. Connect **Gmail API** (recommended) or **IMAP**, and optionally link **WhatsApp**.
-3. **Agents:** Click any Mac agent (**Claude Code**, **Codex**, **Antigravity**) for 1-click instant wake setup. For cloud agents (**OpenAI Dots**, **Grok Bot**, **Muse**, **ChatGPT**, **Claude.ai**), turn on **Public address** (Tailscale Funnel recommended) and paste the setup prompt.
-4. **Rules:** Pick your mode (**Notify only**, **Assist**, or **Act automatically**), edit your plain-text rules, and optionally turn on the **Noise filter**.
-5. **Keep awake:** Optionally keep your Mac awake while Landline runs, set a battery safety floor (5% to 80%), and optionally allow closed-lid operation.
+3. Open **Landline** from Applications and follow the five tabs:
+   1. **Permissions:** Drag `Landline.app` into **System Settings → Privacy & Security → Full Disk Access**, grant **Contacts**, and enable **Start at login**.
+   2. **Sources:** Verify iMessage, Calls, and Contacts are green. Connect **Gmail API** (recommended) or **IMAP**, and optionally link **WhatsApp**.
+   3. **Agents:** Click any Mac agent (**Claude Code**, **Codex**, **Antigravity**) for 1-click instant wake setup. For cloud agents (**OpenAI Dots**, **Grok Bot**, **Muse**, **ChatGPT**, **Claude.ai**), turn on **Public address** (Tailscale Funnel recommended) and paste the setup prompt.
+   4. **Rules:** Pick your mode (**Notify only**, **Assist**, or **Act automatically**), edit your plain-text rules, and turn on the **Noise filter** (Auto-archive is on by default for Gmail API).
+   5. **Keep awake:** Optionally keep your Mac awake while Landline runs, set a battery safety floor (5% to 80%), and optionally allow closed-lid operation.
 
 <details>
 <summary><strong>Prefer the CLI or building from source? (Developers)</strong></summary>
@@ -225,6 +236,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contributor guide. Quick s
 
 ## Documentation
 
+- [Agent Setup & Customization Playbook](./SETUP.md)
 - [Architecture & Responsibilities](./docs/ARCHITECTURE.md)
 - [Product Specification](./docs/SPEC.md)
 - [Verification Status](./docs/STATUS.md)
