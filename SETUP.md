@@ -4,16 +4,30 @@ This file is the single, idempotent playbook for any AI coding agent (Claude Cod
 
 ---
 
-## 0. Rules for the agent (read first)
+## 0. Execution Model: 3-Wave Async DAG (Minimal Back-and-Forth)
 
-1. **Be idempotent.** Always inspect current state before acting. Never reinstall a healthy `/Applications/Landline.app`, overwrite custom user rules, duplicate existing agents, or re-trigger OAuth for already-connected accounts.
-2. **Never print or copy secrets.** Read the local admin bearer token from macOS Keychain into a shell variable only — never echo, log, or write it into chat or files:
-   ```bash
-   LL_TOKEN="$(security find-generic-password -s landline -a admin -w 2>/dev/null || true)"
-   ```
-3. **Use the local API or bundled CLI for structured settings.** Never edit `~/.landline/landline.db` directly. Edit only the plain-text Markdown rule files under `~/.landline/` directly on disk.
-4. **Automate everything possible; pause cleanly only for OS/OAuth clicks.** Apple TCC permissions (Full Disk Access, Contacts, Automation), Google OAuth consent, WhatsApp QR scan, and macOS admin prompts require one human click. Open the exact pane/window, state the one click clearly, and poll until green.
-5. **Respect privacy.** Do not read or paste private message bodies into chat unless the user explicitly asks.
+Run setup like a **DAG**, never as a slow serial Q&A:
+
+1. **Wave 1 — Run EVERYTHING automated first without blocking or asking:**
+   - Probe current state.
+   - Install `/Applications/Landline.app`, start the daemon, symlink the CLI into `~/.local/bin/landline` (if `~/.local/bin` is on `PATH` or creatable), and install any missing helper tools (`tailscale`, `gcloud` only if needed for cloud agents / Gmail API).
+   - Apply all non-blocking recommended defaults immediately (Start at login, Keep Mac awake at 20% battery floor, 90-day retention, macOS notifications, Global MCP, Antigravity bridge, local Mac agents that are installed & signed in, and Noise filter + Auto-archive if a supported provider key already exists in `~/.env`).
+   - Do **NOT** block on Full Disk Access before connecting local agents, setting power/retention/MCP defaults, or enabling Tailscale Funnel. Run every independent branch first.
+2. **Wave 2 — Batch ALL remaining human clicks/inputs into ONE single checklist:**
+   - Never ask for macOS permissions, OAuth sign-ins, API keys, or cloud-agent pastes one by one across 5 turns.
+   - Pre-open the needed macOS Settings panes and the Landline dashboard, list **only** the unchecked human items in ONE crisp checklist so the user can knock them all out asynchronously in any order, and wait once.
+3. **Wave 3 — Verify everything automatically once unlocked:**
+   - Run all source read tests, agent self-test wakes, `landline doctor`, and `POST /v1/setup/done {"done":"true"}`. Report one compact green/red status table.
+
+### Core Safety & Idempotency Rules
+
+- **Idempotent always:** Check current state before every action. Never reinstall a healthy app, overwrite custom rules, duplicate connected agents, or re-run OAuth for already-connected accounts.
+- **Never print secrets:** Read the admin bearer token from macOS Keychain into shell memory only — never echo, log, or paste it in chat or files:
+  ```bash
+  LL_TOKEN="$(security find-generic-password -s landline -a admin -w 2>/dev/null || true)"
+  ```
+- **Never edit SQLite directly:** Use `http://127.0.0.1:47600/v1/*` or `/Applications/Landline.app/Contents/MacOS/landline` for all structured settings. Edit only `~/.landline/*.md` directly on disk.
+- **Keep private content out of chat:** Do not read or paste private message bodies unless the user explicitly asks.
 
 ---
 
@@ -22,7 +36,7 @@ This file is the single, idempotent playbook for any AI coding agent (Claude Cod
 | Path / Resource | Purpose | How to Modify |
 |---|---|---|
 | `/Applications/Landline.app` | Signed, notarized macOS app bundle | Install from latest GitHub Release `Landline.dmg` |
-| `/Applications/Landline.app/Contents/MacOS/landline` | Bundled CLI binary | Run directly (for example `doctor`, `status`, `open`) |
+| `/Applications/Landline.app/Contents/MacOS/landline` | Bundled CLI binary (`status`, `doctor`, `open`, `agents`, `logs`, `sends`) | Run directly or symlink to `~/.local/bin/landline` |
 | `~/Library/LaunchAgents/com.landline.serve.plist` | Background daemon (`http://127.0.0.1:47600`) | Managed by `POST /v1/permissions/start-at-login` |
 | `~/.landline/INSTRUCTIONS.md` | Agent autonomy Mode (`Notify only`, `Assist`, `Act automatically`) + `## Exceptions` | Edit directly or `POST /v1/rules` |
 | `~/.landline/LEARNINGS.md` | Durable factual notes agents read every wake (16 KB cap) | Edit directly or `POST /v1/rules` |
@@ -38,24 +52,50 @@ This file is the single, idempotent playbook for any AI coding agent (Claude Cod
 
 ## 2. Recommended Defaults
 
-Apply these defaults during fresh setup unless the user asks for something else:
+Apply all of these automatically in Wave 1 unless the user already customized them or asks otherwise:
 
 | Setting | Recommended Default | API Endpoint |
 |---|---|---|
 | Start at login | `enabled: true` | `POST /v1/permissions/start-at-login` |
 | Keep Mac awake | `enabled: true`, `min_battery_percent: 20`, `fallback_battery_minutes: 60` (`closed_lid: true` optional) | `POST /v1/power` |
-| Agent autonomy Mode | `Notify only` (`mode: "none"`) for safe start, or user choice (`assist`, `act`) | `POST /v1/rules` |
+| Agent autonomy Mode | `Notify only` (`mode: "none"`) for safe start (or user choice: `assist`, `act`) | `POST /v1/rules` |
 | Noise filter | `enabled: true`, `daily_usd: 5`, Auto-archive **On** (`email-personal: true`, `email-work: true`) | `POST /v1/gate` |
 | Cross-thread routing | `global_mcp: true` (adds Landline MCP to all Claude Code, Codex, and Antigravity threads) + Antigravity bridge on if installed | `POST /v1/threads/global-mcp`, `POST /v1/threads/agy-bridge` |
 | Notifications | `macos: true` (optional `ntfy_url`) | `POST /v1/notify` |
 | Local history retention | `90` days | `POST /v1/retention` |
-| Public address (cloud agents / Gmail push) | `tailscale` (Tailscale Funnel) | `POST /v1/ingress` |
+| Public address (for cloud agents / Gmail push) | `tailscale` (Tailscale Funnel) | `POST /v1/ingress` |
 
 ---
 
-## 3. Probe Current State First (Idempotent Entry Point)
+## 3. Dependency Graph (DAG)
 
-Run this read-only check first to decide whether this is a **fresh setup**, **partial resume**, or **customization**:
+```text
+[W1-A] Install Landline.app + start daemon + symlink CLI
+   │
+   ├──▶ [W1-B] Non-blocking defaults (start-at-login, keep-awake 20%, retention 90d, macOS notify, global MCP, agy bridge)
+   ├──▶ [W1-C] Auto-connect installed & signed-in local Mac agents (claude-code, codex, antigravity, claude-desktop)
+   ├──▶ [W1-D] Auto-enable Noise filter + Auto-archive if API key already present in ~/.env (never print key)
+   ├──▶ [W1-E] Install optional CLI prereqs if missing (brew install tailscale / google-cloud-sdk only if needed)
+   │
+   ▼  (Collect ONLY what is still red/unconfigured into ONE user checklist)
+[W2] Single async user batch (user completes in any order):
+   ├── Full Disk Access (drag Landline.app + toggle on)
+   ├── Contacts (click Allow)
+   ├── Gmail API OAuth sign-in (or IMAP app password)
+   ├── Optional: WhatsApp QR scan
+   ├── Optional: Noise-filter API key (only if W1-D found none)
+   ├── Optional: Closed-lid wake admin prompt (only if user wants lid-closed wake)
+   └── Optional: Cloud agent paste (Dots / Grok Bot / Muse thin setup prompt)
+   │
+   ▼  (Once user finishes or polling detects green)
+[W3] Automated verification (source read tests + agent self-test wakes + landline doctor + setup/done)
+```
+
+---
+
+## 4. Wave 1: Automated Probe, Install & Non-Blocking Setup (Do Everything First)
+
+### 4.1 Probe Current State (Idempotent Entry Point)
 
 ```bash
 LL_BIN="/Applications/Landline.app/Contents/MacOS/landline"
@@ -64,7 +104,7 @@ curl -fsS --max-time 3 http://127.0.0.1:47600/healthz 2>/dev/null || echo "daemo
 
 LL_TOKEN="$(security find-generic-password -s landline -a admin -w 2>/dev/null || true)"
 if [ -n "$LL_TOKEN" ]; then
-  for ep in /v1/status /v1/permissions /v1/rules /v1/gate /v1/power /v1/retention /v1/notify /v1/ingress /v1/threads/harnesses; do
+  for ep in /v1/status /v1/permissions /v1/setup/detect /v1/rules /v1/gate /v1/power /v1/retention /v1/notify /v1/ingress /v1/threads/harnesses; do
     echo "=== $ep ==="
     curl -fsS --max-time 5 -H "Authorization: Bearer $LL_TOKEN" "http://127.0.0.1:47600$ep"
     echo ""
@@ -72,14 +112,9 @@ if [ -n "$LL_TOKEN" ]; then
 fi
 ```
 
-- If `/Applications/Landline.app` is missing or the daemon is stopped -> run **Section 4** (Install) and continue sequentially.
-- If Landline is already installed and healthy, and the user asked to **customize** rules, filters, agents, or settings -> jump directly to **Section 5** (Customization & Direct API Reference).
+If Landline is already installed and healthy and the user asked only to **customize** rules, filters, agents, or settings, jump straight to **Section 7**.
 
----
-
-## 4. Full Idempotent Onboarding Flow
-
-### Step 1: Install and launch Landline (skip if `/Applications/Landline.app` is installed and `/healthz` returns `ok:true`)
+### 4.2 Install Landline.app, Launch Daemon & Symlink CLI (Idempotent)
 
 ```bash
 if [ ! -d "/Applications/Landline.app" ]; then
@@ -94,6 +129,9 @@ if [ ! -d "/Applications/Landline.app" ]; then
   rm -rf "$TMP_DMG" "$MNT_DIR"
 fi
 
+mkdir -p "$HOME/.local/bin"
+ln -sf "/Applications/Landline.app/Contents/MacOS/landline" "$HOME/.local/bin/landline"
+
 if ! curl -fsS --max-time 3 http://127.0.0.1:47600/healthz >/dev/null 2>&1; then
   open -a /Applications/Landline.app
   for i in $(seq 1 20); do
@@ -101,128 +139,133 @@ if ! curl -fsS --max-time 3 http://127.0.0.1:47600/healthz >/dev/null 2>&1; then
     sleep 1
   done
 fi
+
+LL_TOKEN="$(security find-generic-password -s landline -a admin -w)"
 ```
 
-Refresh `$LL_TOKEN` from macOS Keychain after launch (Landline generates it on first start).
+### 4.3 Apply All Non-Blocking Recommended Defaults Immediately
 
-### Step 2: macOS permissions and Start at login
+Run these without waiting for macOS permissions or email sign-in (each call is idempotent):
 
-1. Enable Start at login if not already enabled:
-   ```bash
-   curl -fsS --max-time 5 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"enabled":true}' http://127.0.0.1:47600/v1/permissions/start-at-login
-   ```
-2. Check `GET /v1/permissions`:
-   - If `full_disk_access.granted` is `false`: call `POST /v1/permissions/open` with `{"pane":"full_disk_access"}` (and `POST /v1/permissions/reveal` to reveal `Landline.app` in Finder), tell the user to drag `Landline.app` into Full Disk Access and toggle it on, then poll `GET /v1/permissions` until `true`.
-   - If `contacts.granted` is `false`: call `POST /v1/permissions/request` with `{"service":"contacts"}` (or open `{"pane":"contacts"}`), let the user click Allow, and poll until `true`.
-   - Leave `automation` (Messages send) off until the user enables sending for an agent.
-3. Verify Mac sources with live non-destructive read tests:
-   ```bash
-   for src in imessage calls contacts; do
-     curl -fsS --max-time 15 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-       -H "Content-Type: application/json" \
-       -d "{\"type\":\"$src\"}" http://127.0.0.1:47600/v1/sources/test
-     echo ""
-   done
-   ```
+```bash
+api_post() {
+  curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $LL_TOKEN" \
+    -H "Content-Type: application/json" -d "$2" "http://127.0.0.1:47600$1"
+  echo ""
+}
 
-### Step 3: Sources (Email and optional WhatsApp)
+# 1. Start at login
+api_post /v1/permissions/start-at-login '{"enabled":true}'
 
-1. Check `/v1/status` and `/v1/gmail` for already-connected accounts. Do not duplicate existing mailboxes.
-2. Ask the user which email accounts (and optionally WhatsApp) they want connected:
-   - **Gmail API (recommended — enables Auto-archive & instant push):** Open Landline's dashboard (`"$LL_BIN" open`) to the **Sources** tab or run `"$LL_BIN" email gmail-setup` so the user completes Google sign-in once. Verify with `POST /v1/sources/test {"type":"gmail","account":"<email>"}`.
-   - **IMAP (iCloud, Fastmail, app-password mail):** `POST /v1/setup/email {"email":"<addr>","password":"<app-password>"}`.
-   - **WhatsApp (optional):** `POST /v1/whatsapp/link` (shows QR code in Landline dashboard for the user to scan).
+# 2. Keep Mac awake (20% battery floor, 60m fallback; closed_lid stays off until user opts in)
+api_post /v1/power '{"enabled":true,"closed_lid":false,"min_battery_percent":20,"fallback_battery_minutes":60}'
 
-### Step 4: Connect AI agents and verify live wakes
+# 3. Retention (90 days) & macOS notifications
+api_post /v1/retention '{"days":90}'
+api_post /v1/notify '{"macos":"true"}'
 
-1. Check `GET /v1/setup/detect` and `GET /v1/status` to see installed vs already-connected agents.
-2. **Local Mac agents (zero tunnel needed):** Ask which detected local agents to connect (`claude-code`, `codex`, `antigravity`, `claude-desktop`), skip already-connected IDs, and connect each via:
-   ```bash
-   curl -fsS --max-time 90 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"kind":"claude-code"}' http://127.0.0.1:47600/v1/agents
-   ```
-   (Repeat with `"codex"`, `"antigravity"`, or `"claude-desktop"` as requested.)
-3. Enable cross-thread routing defaults:
-   ```bash
-   curl -fsS --max-time 15 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"enabled":true}' http://127.0.0.1:47600/v1/threads/global-mcp
-   ```
-   If Antigravity is installed (`agy_bridge.app_installed == true` in `/v1/threads/harnesses`), also enable the Antigravity bridge:
-   ```bash
-   curl -fsS --max-time 15 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"enabled":true}' http://127.0.0.1:47600/v1/threads/agy-bridge
-   ```
-4. **Cloud agents (optional — OpenAI Dots, Grok Bot, Muse, ChatGPT, Claude.ai, Gemini, Grok):**
-   - Ensure public ingress is active (`GET /v1/ingress`); if `off`, recommend Tailscale Funnel (`POST /v1/ingress {"provider":"tailscale"}`) and test with `POST /v1/ingress/test`.
-   - Fetch the agent's thin setup prompt (`GET /v1/dots-prompt`, `GET /v1/muse-prompt`, or `GET /v1/agents/prompt?kind=grokbot`) and give it to the user to paste once.
-5. **Live wake self-test** for each connected wakeable agent:
-   ```bash
-   curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{}' "http://127.0.0.1:47600/v1/agents/<agent-id>/test"
-   ```
-   Poll `GET /v1/status` until the returned `batch_id` reaches `acked`.
+# 4. Cross-thread routing (Global MCP for all Claude Code / Codex / Antigravity threads)
+api_post /v1/threads/global-mcp '{"enabled":true}'
+```
 
-### Step 5: Recommended rules, Noise filter, and Auto-archive
+Also check `/v1/threads/harnesses` and `/v1/rules`:
+- If `agy_bridge.app_installed == true` and `agy_bridge.registered == false`: call `api_post /v1/threads/agy-bridge '{"enabled":true}'`.
+- If `INSTRUCTIONS.md` has not been customized yet, set safe default Mode (`api_post /v1/rules '{"mode":"none"}'`) unless the user already requested `assist` or `act`.
 
-1. **Autonomy Mode:** Check `GET /v1/rules`. If the user has not customized `INSTRUCTIONS.md`, confirm whether they want `Notify only` (`"none"`, safest default), `Assist` (`"assist"`), or `Act automatically` (`"act"`), then set:
-   ```bash
-   curl -fsS --max-time 5 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"mode":"none"}' http://127.0.0.1:47600/v1/rules
-   ```
-2. **Noise filter + Auto-archive (recommended):** Check `GET /v1/gate`. If not yet enabled, ask the user which decision-model provider they want (`jev`, `gemini`, `cloudflare`, `anthropic`, `openai`, or `command`) and obtain the API key (check `~/.env` first if present; never print the key). Enable with `daily_usd: 5` and Auto-archive **On** for both personal and work mail:
-   ```bash
-   curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"enabled":"true","provider":"jev","key":"<KEY>","daily_usd":"5","archive_personal":"true","archive_work":"true"}' \
-     http://127.0.0.1:47600/v1/gate
-   ```
-   (Landline runs a live test call before saving; if the key is invalid, nothing changes.)
-3. **Notifications, retention, and mark onboarding done:**
-   ```bash
-   curl -fsS --max-time 5 -X POST -H "Authorization: Bearer $LL_TOKEN" -H "Content-Type: application/json" -d '{"macos":"true"}' http://127.0.0.1:47600/v1/notify
-   curl -fsS --max-time 5 -X POST -H "Authorization: Bearer $LL_TOKEN" -H "Content-Type: application/json" -d '{"days":90}' http://127.0.0.1:47600/v1/retention
-   curl -fsS --max-time 5 -X POST -H "Authorization: Bearer $LL_TOKEN" -H "Content-Type: application/json" -d '{"done":"true"}' http://127.0.0.1:47600/v1/setup/done
-   ```
+### 4.4 Auto-Connect Detected Local Mac Agents (Skip Already-Connected)
 
-### Step 6: Keep Mac awake & battery safety floor
+Inspect `GET /v1/setup/detect` (`coding_agents` + `codex_signed_in`) and `GET /v1/status` (`agents`):
+- For each installed local agent not already connected (`claude-code`, `codex`, `antigravity`, `claude-desktop`), connect it immediately via:
+  ```bash
+  api_post /v1/agents '{"kind":"claude-code"}'
+  api_post /v1/agents '{"kind":"codex"}'
+  api_post /v1/agents '{"kind":"antigravity"}'
+  api_post /v1/agents '{"kind":"claude-desktop"}'
+  ```
+- If a CLI is installed but not signed in, do **not** block — flag `claude login` / `codex login` / `agy` in the Wave 2 checklist.
 
-1. Enable Keep Mac awake with the 20% battery safety floor and 60-minute fallback timer:
-   ```bash
-   curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"enabled":true,"closed_lid":false,"min_battery_percent":20,"fallback_battery_minutes":60}' \
-     http://127.0.0.1:47600/v1/power
-   ```
-2. Ask if the user also wants Landline to stay awake when the laptop lid is closed (warn about heat inside a closed bag/sleeve). If yes:
-   - Call `POST /v1/power/authorize-closed-lid` (user approves one macOS administrator prompt).
-   - Call `POST /v1/power` with `"closed_lid":true`.
+### 4.5 Auto-Enable Noise Filter + Auto-Archive (If Key Exists in `~/.env`)
 
-### Step 7: Final Verification Report
+Check `GET /v1/gate`. If `enabled` is already `true`, leave it untouched. Otherwise:
+- Inspect **key names only** in `~/.env` (never print secret values!) for `JEV_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`.
+- If a key is present (prefer `JEV_API_KEY` -> `provider:"jev"`, then `GEMINI_API_KEY` -> `provider:"gemini"`, then `ANTHROPIC_API_KEY` -> `provider:"anthropic"`, then `OPENAI_API_KEY` -> `provider:"openai"`), load it into a shell variable and call `POST /v1/gate` with `enabled:"true"`, `daily_usd:"5"`, `archive_personal:"true"`, `archive_work:"true"`.
+- If no key exists yet, do **not** block — add it to the Wave 2 checklist.
 
-Run `"$LL_BIN" doctor` (and re-check `GET /v1/status`, `GET /v1/permissions`, `GET /v1/power`, `GET /v1/gate`). Summarize a short checklist:
-- Daemon health & version
-- Permissions (`Full Disk Access`, `Contacts`, `Start at login`)
-- Connected sources & read test results
-- Connected agents & self-test wake results
-- Mode, Noise filter, Auto-archive, Keep Mac awake, Retention, Global MCP
+### 4.6 Install Optional CLI Tools Only When Needed (Non-Blocking)
+
+- If the user wants Gmail API or cloud agents and `gcloud` or `tailscale` is missing, install via Homebrew automatically when `brew` is available (skip if already installed):
+  - `command -v tailscale >/dev/null || brew install --cask tailscale`
+  - `command -v gcloud >/dev/null || brew install --cask gcloud-cli`
+- If Tailscale is already installed and signed in (`GET /v1/ingress` shows `available.tailscale == "ready"` and user wants cloud agents or Gmail Push), enable Funnel automatically (`api_post /v1/ingress '{"provider":"tailscale"}'`).
 
 ---
 
-## 5. Customizing & Tuning Landline Anytime (Direct Reference)
+## 5. Wave 2: Single Batched Human Checklist (Async Unlock)
+
+Inspect `/v1/permissions`, `/v1/status`, `/v1/gmail`, `/v1/gate`, and `/v1/ingress`. Collect **only** the items that still need a human click or decision, pre-open the exact panes/windows upfront, and present **ONE** numbered checklist so the user can do them all in one pass:
+
+1. **Pre-open panes only for missing grants:**
+   - If `full_disk_access.granted == false`: call `api_post /v1/permissions/open '{"pane":"full_disk_access"}'` and `api_post /v1/permissions/reveal '{}'`.
+   - If `contacts.granted == false`: call `api_post /v1/permissions/request '{"service":"contacts"}'`.
+   - If Gmail API or WhatsApp still needs sign-in/QR: open Landline dashboard (`"/Applications/Landline.app/Contents/MacOS/landline" open`).
+2. **Present ONE short checklist of ONLY the unchecked items**, clearly separated into **Required** vs **Optional**:
+   - **Required (if red):**
+     - `Full Disk Access`: Drag `Landline.app` from Finder into the open System Settings window and toggle it On.
+     - `Contacts`: Click **Allow** on the macOS prompt.
+     - `Gmail`: In the open Landline window -> **Sources** -> click **Set up Gmail API** and sign in (or give IMAP email + app password).
+   - **Optional (answer in the same reply if wanted):**
+     - `Noise filter key`: Paste or point to a Jev / Gemini / Anthropic / OpenAI API key (if not already auto-enabled from `~/.env`).
+     - `WhatsApp`: Click **Link WhatsApp** in Sources and scan the QR code.
+     - `Closed-lid wake`: Say yes if you want Landline awake with the lid closed (triggers one macOS admin prompt via `POST /v1/power/authorize-closed-lid`).
+     - `Cloud agents (Dots / Grok Bot / Muse)`: Say which ones you want; once ingress is active, fetch `/v1/dots-prompt`, `/v1/muse-prompt`, or `/v1/agents/prompt?kind=grokbot` and hand over the exact thin prompt(s).
+     - `Autonomy Mode`: Confirm `Notify only` (default), `Assist`, or `Act automatically`.
+
+Tell the user: **"Do whichever items you want in any order, then reply `done` (plus any optional preferences)."**
+
+---
+
+## 6. Wave 3: Automated Post-Unlock Verification & Finish
+
+Once the user replies `done` (and after applying any optional choices from their reply):
+
+1. **Apply any remaining user choices** (closed-lid authorization, Noise-filter key, Mode, cloud-agent prompts).
+2. **Verify all Mac & Email sources (non-destructive read checks):**
+   ```bash
+   for src in imessage calls contacts; do
+     api_post /v1/sources/test "{\"type\":\"$src\"}"
+   done
+   ```
+   For each connected Gmail account from `GET /v1/gmail`, also run:
+   ```bash
+   api_post /v1/sources/test '{"type":"gmail","account":"<email>"}'
+   ```
+3. **Run live wake self-test for every connected wakeable agent:**
+   ```bash
+   api_post "/v1/agents/<agent-id>/test" '{}'
+   ```
+   Poll `GET /v1/status` until each self-test `batch_id` reaches `acked` (timeout 45s per agent; do not fail the whole run if one agent is offline, just flag it clearly).
+4. **Mark onboarding done & run doctor:**
+   ```bash
+   api_post /v1/setup/done '{"done":"true"}'
+   "/Applications/Landline.app/Contents/MacOS/landline" doctor
+   ```
+5. **Output one compact green/red status summary:**
+   - Daemon & version, Start at login, Keep Mac awake (battery floor + lid state)
+   - Permissions (`Full Disk Access`, `Contacts`)
+   - Sources (`iMessage`, `Calls`, `Contacts`, `Gmail`/`IMAP`, `WhatsApp`)
+   - Agents & live self-test results + Global MCP / Antigravity bridge
+   - Mode, Noise filter, Auto-archive (`email-personal`, `email-work`), Retention
+
+---
+
+## 7. Customizing & Tuning Landline Anytime (Direct Reference)
 
 Use this section whenever the user wants to adjust rules, filters, permissions, group chats, or settings on an already-installed Mac.
 
 ### A. Customize Inbox Rules & Noise Filter (Interactive Loop)
 
 1. **Inspect first:** Read existing files under `~/.landline/` (`INSTRUCTIONS.md`, `LEARNINGS.md`, `GATE-email-personal.md`, `GATE-email-work.md`, `GATE-messages.md`) and the last ~60 lines of `~/.landline/gate-audit.jsonl` to spot false positives (noise sent to agents) or false negatives (important items skipped).
-2. **Short interview (1–2 questions at a time):**
+2. **Batch targeted questions into one short message:**
    - VIP people, domains, companies, or active topics that must always wake (`## Send`).
    - Routine categories to keep quiet vs auto-archive (`## Skip` vs `## Archive`: receipts, statements, shipping, calendar reminders, CI alerts, newsletters, cold pitches).
    - Autonomy Mode (`Notify only`, `Assist`, or `Act automatically`) and hard boundaries for `INSTRUCTIONS.md`.
@@ -233,24 +276,23 @@ Use this section whenever the user wants to adjust rules, filters, permissions, 
    - Remember: when Auto-archive is Off for a mailbox, Landline folds `## Archive` into `## Skip`. Auto-archive removes only the `INBOX` label (never deletes). Real non-image/non-ICS attachments always wake the agent.
 4. **Dry-run verify before relying on new rules:**
    ```bash
-   curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $LL_TOKEN" \
-     -H "Content-Type: application/json" -d '{"per_source":50}' \
-     http://127.0.0.1:47600/v1/gate/simulate
+   api_post /v1/gate/simulate '{"per_source":50}'
    ```
-   Poll `GET /v1/gate/simulate` until finished and report any unexpected `Send`, `Skip`, or `Archive` matches to the user.
+   Poll `GET /v1/gate/simulate` until finished and report any unexpected `Send`, `Skip`, or `Archive` matches.
 
 ### B. Direct Local API Cheat Sheet (`http://127.0.0.1:47600`, `Authorization: Bearer $LL_TOKEN`)
 
 - **Change Mode:** `POST /v1/rules` with `{"mode":"none"|"assist"|"act"}`
 - **Per-agent Read / Send permissions:**
-  - Read current: `GET /v1/agents/<id>/permissions`
+  - Read: `GET /v1/agents/<id>/permissions`
   - Update: `POST /v1/agents/<id>/permissions` with `{"sources":{"messages":{"read":true,"send":false},"whatsapp":{"read":true,"send":false},"email":{"notify":true,"read":true,"send":false},"contacts":{"read":true,"write":false},"calls":{"read":true}}}`
 - **Toggle Auto-archive per mailbox:** `POST /v1/gate` with `{"caps_only":"true","archive_personal":"true"|"false","archive_work":"true"|"false"}`
 - **Change Noise-filter spend cap or threshold:** `POST /v1/gate` with `{"caps_only":"true","daily_usd":"5","monthly_usd":"50","wake_at":"0.3"}`
-- **Pause / resume Noise filter:** `POST /v1/gate` with `{"enabled":"false"}` (or re-enable via `POST /v1/gate`)
+- **Pause / resume Noise filter:** `POST /v1/gate` with `{"enabled":"false"}`
 - **Mute or filter specific group chats:** `GET /v1/chats`, then `POST /v1/chats` with `{"id":"<chat-id>","mode":"all"|"mention_or_reply"|"off"}`
 - **Adjust Keep Mac awake / battery floor:** `POST /v1/power` with `{"enabled":true,"closed_lid":false,"min_battery_percent":20,"fallback_battery_minutes":60}`
-- **Adjust notifications (macOS / ntfy):** `POST /v1/notify` with `{"macos":"true","ntfy_url":"https://ntfy.sh/<topic>"}` (test with `POST /v1/notify/test`)
+- **Authorize closed-lid wake:** `POST /v1/power/authorize-closed-lid` with `{}`
+- **Adjust notifications (macOS / ntfy):** `POST /v1/notify` with `{"macos":"true","ntfy_url":"https://ntfy.sh/<topic>"}` (test: `POST /v1/notify/test`)
 - **Adjust history retention:** `POST /v1/retention` with `{"days":90}` (`0` keeps forever)
 - **Emergency Pause / Resume all wakes & sends:** `POST /v1/pause` with `{"paused":"true"|"false"}`
-- **CLI shortcuts (`/Applications/Landline.app/Contents/MacOS/landline`):** `status`, `doctor`, `open`, `agents`, `logs`, `sends`, `pause`, `resume`
+- **CLI shortcuts (`landline` or `/Applications/Landline.app/Contents/MacOS/landline`):** `status`, `doctor`, `open`, `agents`, `logs`, `sends`, `pause`, `resume`

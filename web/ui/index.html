@@ -1653,7 +1653,7 @@ function landlineHomeDir(){
 }
 function buildCustomizePrompt(){
   const home=landlineHomeDir();
-  return `Read https://raw.githubusercontent.com/darkshadoww/landline/main/SETUP.md (Section 5: Customizing & Tuning Landline) and help me customize and audit my Landline rules, noise filter, auto-archive lists, and settings in ${home}.`;
+  return `Read https://raw.githubusercontent.com/darkshadoww/landline/main/SETUP.md (Section 7: Customizing & Tuning Landline) and help me customize and audit my Landline rules, noise filter, auto-archive lists, and settings in ${home}.`;
 }
 $("#copyCustomizePrompt").onclick=async()=>{
   const ok=await copyText(buildCustomizePrompt());
