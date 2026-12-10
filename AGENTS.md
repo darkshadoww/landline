@@ -25,6 +25,7 @@ Read `docs/ARCHITECTURE.md` (separation of responsibilities for triggers, wakes,
 
 ## Code
 
+- **No duplicate instructions (thin shims only):** Setup prompts, agent automations, webhook routines, and thread seeds must stay thin shims pointing to `/skill.md` (or local `SKILL.md`) and `rules_read`. Never copy Mode, user exceptions, or Landline procedures into setup prompts or wake payloads. See `docs/ARCHITECTURE.md`.
 - The store has **one** SQLite connection. Never call the store while a `rows` loop is open: read all rows, close, then query. A violation stops the whole daemon.
 - Secrets go to the Keychain, on stdin or in the environment of a child process. Never in arguments, logs, config files or chat.
 - Logs hold metadata only: no message text, no tokens, no query strings.

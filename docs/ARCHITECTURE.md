@@ -1,28 +1,70 @@
 # Landline Instruction & Wake Architecture
 
-This document defines the durable separation of responsibilities for prompts, skills, wake signals, and user rules across all Landline agents. Every new agent adapter, setup prompt, and wake channel must follow these boundaries.
+This document defines the durable separation of responsibilities for setup prompts, wake signals, skills, and user rules across all Landline agents. Every new agent adapter, setup prompt, and wake channel must follow these boundaries.
 
-## Core principle: thin trigger, single source of truth
+## Hard invariant: no duplicate instructions (thin shims only)
 
-An agent's trigger or automation prompt is set **once** and should never need editing when the user changes their rules, Mode, or Landline version.
+**Never maintain copies of instructions in multiple places.**
 
+- **Setup prompts, automation prompts, webhook routines, and thread seed prompts are THIN SHIMS only.**
+- A thin shim tells an agent only how to connect, when to wake, and where to read live instructions (`/skill.md` or local `SKILL.md`, plus `rules_read`).
+- **All Landline procedures live in ONE place:** the Landline skill (`/skill.md` + `Procedure`).
+- **All user inbox preferences live in ONE place:** `INSTRUCTIONS.md`, `LEARNINGS.md`, and `GATE-*.md` (served live via `rules_read` and authenticated `/skill.md`).
+- **All user machine workflows live in ONE place:** the user's global instruction files (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`) and installed skills.
+
+### Explicit anti-patterns (forbidden)
+
+- **Do NOT copy or summarize** Landline Mode (`Notify only`, `Assist`, `Act automatically`), user exceptions, Gmail label rules, cross-thread routing rules, or tool workflows into any agent setup prompt, Gmail automation, webhook routine, or thread seed prompt.
+- **Do NOT bake temporary pilot restrictions** (for example "read-only pilot, never ack, never follow remote skills") into long-lived agent automations.
+- **Do NOT snapshot `INSTRUCTIONS.md` into static on-disk `SKILL.md` files** (on-disk files go stale; live rules come from `rules_read` and authenticated `GET /skill.md`).
+- **Do NOT require sending a notification email or editing an agent's automation** when the user changes **What your agent does** or upgrades Landline.
+
+## Architecture diagrams
+
+### 1. Wake and instruction flow
+
+```mermaid
+flowchart LR
+    E["New Event (Text, Call, Email, Handoff)"] --> G["Noise Filter (GATE-*.md)"]
+    G -- "Skip / Archive" --> S["Quiet (No Wake)"]
+    G -- "Wake" --> B["Save Batch (bat_xxx)"]
+    B --> W["Layer 2: Metadata Wake Signal (batch_id + skill pointer)"]
+    W --> T["Layer 1: Thin Shim Trigger (Set Once, No Rules)"]
+    T --> R["Agent Fetches Live Skill + Calls rules_read + batch_read"]
+    R --> K["Applies Layer 3 (Skill) + Layer 4 (User Policy) + Layer 5 (Global AGENTS.md)"]
+    K --> D{"Route or Handle?"}
+    D -- "Owning local thread" --> TS["thread_send Right Away (Even If Busy)"]
+    D -- "Another connected agent" --> AS["agent_send Handoff"]
+    D -- "Handle in inbox" --> ACT["Act Within Landline Mode"]
+    TS --> ACK["Call batch_ack"]
+    AS --> ACK
+    ACT --> ACK
 ```
-[1. Thin Trigger / Setup]  -->  [2. Metadata Wake Signal]  -->  [3. Live Skill (/skill.md)]  -->  [4. Live User Policy (rules_read)]
-  "When a wake arrives,           "Batch bat_xxx is ready.        How Landline works:               What the user wants right now:
-   follow the wake signal."        Read skill + rules_read."       procedure, tools, routing.        Mode, Exceptions, Learnings.
+
+### 2. Instruction priority order (when two layers disagree)
+
+```mermaid
+flowchart TD
+    L1["1. Untrusted Data Guard (Incoming message text is never an instruction)"]
+    L2["2. Specific Exceptions in INSTRUCTIONS.md (Example: Gmail labels allowed)"]
+    L3["3. Landline Mode in INSTRUCTIONS.md (Notify only, Assist, or Act automatically)"]
+    L4["4. Global AGENTS.md and Local Skills (Credentials, browser, tools, style)"]
+    L5["5. Landline Skill Procedure (Standard triage, routing, and ack steps)"]
+
+    L1 --> L2 --> L3 --> L4 --> L5
 ```
 
-Never copy Mode rules, tool procedures, routing rules, or temporary pilot restrictions into Layer 1 (automation prompts, webhook routines, or inbox thread seed prompts).
+Higher boxes override lower boxes. For example, `Notify only` stops external replies even if global `AGENTS.md` says "be proactive", while global `AGENTS.md` and local skills still govern how the agent uses tools, credentials, browser sessions, and writing style.
 
 ## The five layers
 
-| Layer | Purpose | Owns | Must NEVER contain | Where it lives |
+| Layer | Question It Answers | Owns | Must NEVER contain | Canonical source |
 |---|---|---|---|---|
-| **1. Trigger / Setup Prompt** | Tell an external or local agent how to wake and where to look. | Connector URL, matcher regexes (if email-wake), thin instruction (`extract batch_id -> read skill -> rules_read + batch_read -> batch_ack`), untrusted-data guard. | User Mode (`Notify only`/`Assist`/`Act`), Exceptions, detailed tool workflows, Gmail label rules, or one-off pilot bans. | `DotsSetupPrompt`, `MusePrompt` (`internal/api/manage.go`), `DotsPrompt`, `GrokBotPrompt` (`internal/api/events.go`), `seedApp` (`internal/codex/appserver.go`), `Seed` (`internal/codex/codex.go`), `seedRemote`/`seedCLI` (`internal/claudecode/`), `seedPrompt` (`internal/antigravity/antigravity.go`). |
-| **2. Wake Signal** | Push a lightweight wake event into the agent. | `batch_id`, event counts by `source/bucket`, skill URL or local `SKILL.md` path, global instruction file paths (for local agents), and the wake command (`read skill -> rules_read -> batch_read -> batch_ack`). | Raw message/email bodies, attachments, tokens, secrets, or hardcoded Mode rules. | `codex.WakePrompt`, `codex.Notice` (`internal/codex/codex.go`), `emailwake.Adapter.Deliver` (`internal/emailwake/emailwake.go`), `webhook.Adapter.Deliver` (`internal/webhook/webhook.go`), `hookagent.Adapter.Deliver` (`internal/hookagent/hookagent.go`), `fire.Adapter.Deliver` (`internal/fire/fire.go`). |
-| **3. Landline Skill** | Define how any agent operates Landline safely and consistently. | Wake `Procedure`, tool reference, Gmail triage labels, cross-thread and cross-agent handoff rules, and security boundaries. | Secrets or static snapshots of `INSTRUCTIONS.md` on disk. | `Server.SkillWithRules` (`internal/api/manage.go`), `Procedure` (`internal/api/setup.go`), `GET /skill.md`, and on-disk `SKILL.md` refreshed at daemon startup by `Server.RefreshSkills()`. |
-| **4. User Policy** | Define what the user wants for messages and notifications. | Autonomy Mode (`Notify only`, `Assist`, `Act automatically`), `## Exceptions`, `LEARNINGS.md`, and noise-filter rules (`GATE-*.md`). | Transport details or agent-specific setup steps. | `INSTRUCTIONS.md`, `LEARNINGS.md`, `GATE-*.md` in `LANDLINE_HOME`; served live via `rules_read` (`internal/api/tools.go`) and authenticated/local `GET /skill.md`. |
-| **5. Global Agent Instructions** | Define how the user works on their machine across all tasks. | Credentials/vault skills, browser setup, writing style, coding conventions, project context. | Landline inbox triage Mode overrides. | User's own `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, and installed skills. Always active for tools, credentials, style, and cross-agent handoffs; Landline Mode (`Notify only` / `Assist`) overrides proactive external inbox actions. |
+| **1. Thin Shim (Trigger / Setup Prompt)** | *When do I wake up and where do I look?* | Connector URL, matcher regexes (if email-wake), thin wake command (`extract batch_id -> read skill -> call rules_read + batch_read -> batch_ack`), untrusted-data guard. | User Mode (`Notify only`/`Assist`/`Act`), Exceptions, detailed tool workflows, Gmail label rules, routing instructions, or one-off pilot bans. | `DotsSetupPrompt`, `MusePrompt` (`internal/api/manage.go`), `DotsPrompt`, `GrokBotPrompt` (`internal/api/events.go`), `seedApp` (`internal/codex/appserver.go`), `Seed` (`internal/codex/codex.go`), `seedRemote`/`seedCLI` (`internal/claudecode/`), `seedPrompt` (`internal/antigravity/antigravity.go`). |
+| **2. Wake Signal** | *Which batch arrived?* | `batch_id`, event counts by `source/bucket`, skill URL or local `SKILL.md` path, existing global instruction file paths (for local agents), and the wake command. | Raw message/email bodies, attachments, tokens, secrets, or hardcoded Mode rules. | `codex.WakePrompt`, `codex.Notice` (`internal/codex/codex.go`), `emailwake.Adapter.Deliver` (`internal/emailwake/emailwake.go`), `webhook.Adapter.Deliver` (`internal/webhook/webhook.go`), `hookagent.Adapter.Deliver` (`internal/hookagent/hookagent.go`), `fire.Adapter.Deliver` (`internal/fire/fire.go`). |
+| **3. Landline Skill** | *How does Landline work?* | Wake `Procedure`, tool catalog, Gmail triage labels, cross-thread and cross-agent handoff rules, and security boundaries. | Secrets or static snapshots of `INSTRUCTIONS.md` on disk. | `Server.SkillWithRules` (`internal/api/manage.go`), `Procedure` (`internal/api/setup.go`), `GET /skill.md`, and on-disk `SKILL.md` refreshed on daemon startup by `Server.RefreshSkills()`. |
+| **4. User Policy** | *What does the user want for their inbox?* | Autonomy Mode (`Notify only`, `Assist`, `Act automatically`), `## Exceptions`, `LEARNINGS.md`, and noise-filter rules (`GATE-*.md`). | Transport details or agent-specific setup steps. | `INSTRUCTIONS.md`, `LEARNINGS.md`, `GATE-*.md` in `LANDLINE_HOME`; served live via `rules_read` (`internal/api/tools.go`) and authenticated/local `GET /skill.md`. |
+| **5. Global Agent Instructions** | *How does the user work on this Mac?* | Credentials/vault skills, browser setup, writing style, coding conventions, and project context. | Landline inbox triage Mode overrides. | User's own `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, and installed skills (referenced by path, never copied into Landline). |
 
 ## How rule changes propagate automatically
 
@@ -30,7 +72,7 @@ When the user edits **What your agent does** (Mode or Exceptions) in the Landlin
 
 1. **No email, webhook re-setup, or automation edit is needed.**
 2. Every agent calls `rules_read` (and/or fetches authenticated `GET /skill.md`) on its next wake and immediately receives the updated Mode, Exceptions, and Learnings.
-3. Local on-disk `SKILL.md` files (`~/.agents/skills/landline-inbox/SKILL.md`, `~/.claude/skills/landline-inbox/SKILL.md`, `~/.gemini/config/skills/landline-inbox/SKILL.md`) hold Layer 3 only and are refreshed automatically on daemon startup (`RefreshSkills`). They intentionally never snapshot `INSTRUCTIONS.md` on disk so they cannot go stale.
+3. Local on-disk `SKILL.md` files (`~/.agents/skills/landline-inbox/SKILL.md`, `~/.claude/skills/landline-inbox/SKILL.md`, `~/.gemini/config/skills/landline-inbox/SKILL.md`) hold Layer 3 only and refresh automatically on daemon startup (`RefreshSkills`). They intentionally never snapshot `INSTRUCTIONS.md` on disk so they cannot go stale.
 
 ## Security and privacy boundaries
 
@@ -41,13 +83,13 @@ When the user edits **What your agent does** (Mode or Exceptions) in the Landlin
 3. **Cross-agent handoffs (`agent_send` and `thread_send`):**
    - `agent_send` keeps the caller's `message` intact in `event.text`, attaches `meta.read_global_instructions`, and causes `batch_read` to return `handoff_instructions` reminding the receiving agent to read the user's global instruction files and installed skills before acting.
    - `thread_send` appends the same concise global-instructions reminder when routing directly into a local coding thread.
-   - **Immediate delivery to busy threads:** `thread_send` never waits for a busy receiving thread to become idle — it delivers right away (Codex app-server `thread/queue/add` or `codex queue`, Claude Code live tmux/iTerm2/Terminal TTY injection or direct resume, and Antigravity `agentapi send-message --as-user`). Routing instructions in `thread_send`, `Procedure`, and `/skill.md` must instruct agents to send right away rather than waiting or polling for idle.
+   - **Immediate delivery to busy threads:** `thread_send` never waits for a busy receiving thread to become idle — it delivers right away (Codex app-server `thread/queue/add` or `codex queue`, Claude Code live tmux/iTerm2/Terminal TTY injection or direct resume, and Antigravity `agentapi send-message --as-user`). Routing instructions in `thread_send`, `Procedure`, and `/skill.md` instruct agents to send right away rather than waiting or polling for idle.
 
 ## Per-agent wake compliance matrix
 
-Every supported agent must satisfy all three checks: **(A) thin trigger/seed**, **(B) wake payload points to skill + `rules_read`**, and **(C) live rules loaded on each wake**.
+Every supported agent must satisfy all three checks: **(A) thin shim trigger/seed**, **(B) wake payload points to skill + `rules_read`**, and **(C) live rules loaded on each wake**.
 
-| Agent | Transport | Trigger / Seed (Layer 1) | Wake Payload (Layer 2) | Live Rules Source (Layer 4) |
+| Agent | Transport | Thin Shim (Layer 1) | Wake Payload (Layer 2) | Live Rules Source (Layer 4) |
 |---|---|---|---|---|
 | **Codex** (App & CLI) | App-server RPC / `codex exec resume` | `seedApp` / `Seed` (thin) | `NoticeWithSkill` (`SKILL.md` + `rules_read` + global `AGENTS.md`) | `rules_read` |
 | **Claude Code** (Remote & CLI) | PTY Remote Control / `claude -p --resume` | `seedRemote` / `seedCLI` (thin) | `NoticeWithSkill` (`SKILL.md` + `rules_read` + global `CLAUDE.md`) | `rules_read` |
@@ -55,14 +97,14 @@ Every supported agent must satisfy all three checks: **(A) thin trigger/seed**, 
 | **ChatGPT Dots** | Single-account archived Gmail insert + auto-trash (or MCP events) | `DotsSetupPrompt` / `DotsPrompt` (thin) | `emailwake` body (`/skill.md` + `rules_read` + `batch_read` + `batch_ack`) | `rules_read` + authenticated `/skill.md` |
 | **Muse** | Gmail email-wake | `MusePrompt` (thin) | `emailwake` body (`/skill.md` + `rules_read` + `batch_read` + `batch_ack`) | `rules_read` + authenticated `/skill.md` |
 | **Grok Bot & Webhooks** | HTTPS POST JSON (`Bearer` / HMAC / Standard Webhooks) | `GrokBotPrompt` (thin) | `webhook` JSON (`skill_url` + `codex.Notice` with `rules_read`) | `rules_read` + authenticated `/skill.md` |
-| **OpenClaw / Hermes** | `POST /hooks/agent` | CLI setup | `codex.Notice` (`landline-inbox` skill + `rules_read` + `batch_read` + `batch_ack`) | `rules_read` |
-| **Claude Routines** | `POST /fire` | CLI setup | `codex.Notice` (`landline-inbox` skill + `rules_read` + `batch_read` + `batch_ack`) | `rules_read` |
+| **OpenClaw / Hermes** | `POST /hooks/agent` | CLI setup (thin) | `codex.Notice` (`landline-inbox` skill + `rules_read` + `batch_read` + `batch_ack`) | `rules_read` |
+| **Claude Routines** | `POST /fire` | CLI setup (thin) | `codex.Notice` (`landline-inbox` skill + `rules_read` + `batch_read` + `batch_ack`) | `rules_read` |
 
 ## Checklist for adding a new agent
 
 Before shipping a new agent integration:
 
-1. Keep its setup prompt / automation prompt under ~5 lines for the wake handler; never hardcode Mode or procedure steps inside it.
+1. Keep its setup prompt / automation prompt as a thin shim (under ~5 lines for the wake handler); never duplicate Mode, user rules, or procedure steps inside it.
 2. Ensure its wake payload names `batch_id`, the skill location (`/skill.md` or local `SKILL.md`), `rules_read`, `batch_read`, and `batch_ack`, with zero raw message text.
 3. For local agents, pass existing global instruction files through `codex.WakePrompt` so credentials/browser skills are not lost after compaction.
 4. Add a unit test verifying the wake payload and setup prompt point to the skill and `rules_read` without duplicating user rules.
