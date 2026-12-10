@@ -73,8 +73,7 @@ An agent sees a source, and the tools for it, only when it holds the matching to
 | Policy (`landline agents send <id> …`) | Meaning |
 |---|---|
 | `off` (default) | The agent cannot send |
-| `confirm` | Each send shows the recipient and the text in a prompt on the Mac |
-| `allow` | No prompt. The rate limit (20 an hour) and the ledger still apply |
+| `allow` | Sending is enabled per channel; the rate limit (20 an hour) and the ledger apply |
 
 Every send needs an idempotency key. `landline sends` lists what was sent. The server enforces these, not the agent.
 

@@ -114,8 +114,7 @@ func sameScopes(a, b string) bool {
 // The dashboard and the CLI share this endpoint. It speaks in toggles, never in scope strings:
 //
 //	{"sources": {"messages": {"read","send"}, "whatsapp": {"read","send"}, "email": {"notify","read","send"},
-//	             "contacts": {"read","write"}, "calls": {"read"}},
-//	 "sensitive": {"confirm_before_send": bool}}
+//	             "contacts": {"read","write"}, "calls": {"read"}}}
 
 // permToggles maps each toggle to its scope.
 var permToggles = map[string]map[string]string{
@@ -130,7 +129,7 @@ var sendChannels = []string{"messages", "whatsapp", "email"}
 
 // permState is the toggles of one agent as the user sees them. A send toggle is on only when the agent
 // holds the scope and its send policy is not off: a scope with the policy off sends nothing.
-func (s *Server) permState(a *store.Agent) (sources map[string]map[string]bool, sensitive map[string]any) {
+func (s *Server) permState(a *store.Agent) (sources map[string]map[string]bool) {
 	policy := firstNonEmpty(a.Config["send"], "off")
 	sources = map[string]map[string]bool{}
 	for src, toggles := range permToggles {
@@ -146,13 +145,11 @@ func (s *Server) permState(a *store.Agent) (sources map[string]map[string]bool, 
 			sources[src][name] = on
 		}
 	}
-	sensitive = map[string]any{"confirm_before_send": policy != "allow"}
 	return
 }
 
 func (s *Server) permView(a *store.Agent) map[string]any {
-	sources, sensitive := s.permState(a)
-	return map[string]any{"agent": a.ID, "sources": sources, "sensitive": sensitive}
+	return map[string]any{"agent": a.ID, "sources": s.permState(a)}
 }
 
 func (s *Server) agentPermissions(w http.ResponseWriter, r *http.Request, a *store.Agent) {
@@ -165,20 +162,16 @@ func (s *Server) agentPermissions(w http.ResponseWriter, r *http.Request, a *sto
 		return
 	}
 	var in struct {
-		Sources   map[string]map[string]*bool `json:"sources"`
-		Sensitive struct {
-			Confirm *bool `json:"confirm_before_send"`
-		} `json:"sensitive"`
-		IUnderstand bool `json:"i_understand"`
+		Sources map[string]map[string]*bool `json:"sources"`
 	}
 	b, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		fail(w, 400, "the body is not a permissions object", `send for example {"sources":{"email":{"read":true}},"sensitive":{"confirm_before_send":true}}; toggles are true or false, never scope names`)
+		fail(w, 400, "the body is not a permissions object", `send for example {"sources":{"email":{"read":true}}}; toggles are true or false, never scope names`)
 		return
 	}
-	state, sensitive := s.permState(a)
+	state := s.permState(a)
 	for src, toggles := range in.Sources {
 		for name, v := range toggles {
 			if _, known := permToggles[src][name]; !known {
@@ -206,25 +199,8 @@ func (s *Server) agentPermissions(w http.ResponseWriter, r *http.Request, a *sto
 		fail(w, 400, "an agent that reads email also gets the email notices", "turn email.read off too, or leave email.notify on")
 		return
 	}
-	policy := firstNonEmpty(a.Config["send"], "off")
-	confirm := sensitive["confirm_before_send"].(bool)
-	if c := in.Sensitive.Confirm; c != nil && *c != confirm {
-		switch {
-		case !*c && !anySend:
-			fail(w, 400, "no send toggle is on, so there is no send to confirm", "turn a send toggle on in the same request")
-			return
-		case !*c && !in.IUnderstand:
-			fail(w, 400, "without the confirmation this agent sends as you with no prompt on the Mac", `send "i_understand": true in the same request to accept that`)
-			return
-		}
-		confirm = *c
-	}
-	switch {
-	case !anySend:
-		policy = "off"
-	case confirm:
-		policy = "confirm"
-	default:
+	policy := "off"
+	if anySend {
 		policy = "allow"
 	}
 	// Write the toggles back as scopes. Scopes that no toggle stands for (events:read, events:publish) stay.

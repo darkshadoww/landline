@@ -978,7 +978,6 @@ document.addEventListener("click",async e=>{const b=e.target.closest("button");i
   else if(d.go) show(d.go);
   else if(d.pn) togglePerm(d.pa,d.ps,d.pn);
   else if(d.paccess) setAccessMode(d.pa,d.ps,d.paccess);
-  else if(d.sens) toggleSens(d.pa,d.sens);
   else if(d.mpopen) macPerm("open",{pane:d.mpopen});
   else if(d.mpreq) requestMacPerm(d.mpreq);
   else if(d.mpreset){if(confirm("Reset this macOS permission for Landline? macOS will ask for it again.")) macPerm("reset",{service:d.mpreset})}
@@ -1540,13 +1539,11 @@ async function loadPerm(id){
   catch(e){perms[id]="na"}
   drawPerm(id);
 }
-const anySend=p=>["messages","whatsapp","email"].some(c=>(p.sources[c]||{}).send);
-
 function permHTML(id){
   const p=perms[id];
   if(!p) return `<span class="dim">Loading…</span>`;
   if(p==="na") return NA("Permissions are");
-  const a=esc(id), s=p.sources||{}, sens=p.sensitive||{};
+  const a=esc(id), s=p.sources||{};
   const conn=connectedPermSources();
   const visible=PSRC.filter(([k])=>s[k]&&conn.has(k));
   if(!visible.length) return `<div class="empty">No sources connected yet. Add sources on the Sources tab first.</div>`;
@@ -1572,12 +1569,8 @@ function permHTML(id){
     return `<div class="row"><span class="grow">${esc(lbl)}</span><button type="button" class="sw" role="switch" aria-checked="${on}" aria-label="${esc(lbl)}" data-pa="${a}" data-ps="${k}" data-pn="${field}" ${dis}></button></div>`;
   }).join("");
 
-  const confirmRow=sendable.some(([k])=>k!=="contacts")
-    ?`<div class="row"><span class="grow">Confirm on this Mac before sending${infoDot("Show a native macOS approval prompt before every outbound text or email.")}</span><button type="button" class="sw" role="switch" aria-checked="${!!sens.confirm_before_send}" aria-label="Confirm on this Mac before sending" data-pa="${a}" data-sens="confirm_before_send" ${!anySend(p)||busyToggles.has("sens|"+id)?"disabled":""}></button></div>`
-    :"";
-
   return `<div class="perm-sec">Access</div>${accessRows}`
-    +(sendable.length?`<div class="perm-sec">Sending</div>${sendRows}${confirmRow}`:"")
+    +(sendable.length?`<div class="perm-sec">Sending</div>${sendRows}`:"")
     +(permNote[id]?`<div class="out">${permNote[id]}</div>`:"")
     +(permErr[id]?`<div class="out">${permErr[id]}</div>`:"");
 }
@@ -1628,15 +1621,6 @@ async function togglePerm(id,src,name){
       drawPerm(id);
     }
   }
-}
-function toggleSens(id,k){
-  const p=perms[id]; if(!p||!p.sensitive) return;
-  const v=!p.sensitive[k];
-  if(k==="confirm_before_send"&&!v){
-    if(!confirm("This agent will send texts and email as you with no prompt. Continue?")) return;
-    return setPerm(id,{sensitive:{[k]:false},i_understand:true},"sens|"+id);
-  }
-  setPerm(id,{sensitive:{[k]:v}},"sens|"+id);
 }
 
 // ---------- Rules: mode, coding agent prompt, external-edit detection, noise filter ----------

@@ -67,15 +67,15 @@ func (s *Server) send(a *store.Agent, channel, to, subject, text, idem, account,
 		return nil, &apiErr{400, "invalid_channel", "channel must be imessage, whatsapp or email", "", false}
 	}
 	if !core.HasScope(a.Scopes, scope) {
-		return nil, &apiErr{403, "scope_missing", "this agent does not hold the " + scope + " scope", "the user can turn sending on with: landline agents send " + a.ID + " confirm", false}
+		return nil, &apiErr{403, "scope_missing", "this agent does not hold the " + scope + " scope", "the user can turn sending on with: landline agents send " + a.ID + " allow", false}
 	}
-	allowed := func() (*store.Agent, *apiErr) { // checked before the prompt and again after it: the user may pause or change the policy while it is open
+	allowed := func() (*store.Agent, *apiErr) {
 		cur := s.S.Agent(a.ID)
 		switch {
 		case cur == nil:
 			return nil, &apiErr{403, "agent_removed", "this agent was removed", "", false}
 		case firstNonEmpty(cur.Config["send"], "off") == "off":
-			return nil, &apiErr{403, "send_off", "sending is off for this agent", "the user can turn it on with: landline agents send " + a.ID + " confirm", false}
+			return nil, &apiErr{403, "send_off", "sending is off for this agent", "the user can turn it on with: landline agents send " + a.ID + " allow", false}
 		case !core.HasScope(cur.Scopes, scope):
 			return nil, &apiErr{403, "scope_missing", "this agent no longer holds the " + scope + " scope", "", false}
 		case s.S.Get("paused") == "1":
@@ -91,10 +91,6 @@ func (s *Server) send(a *store.Agent, channel, to, subject, text, idem, account,
 		return nil, &apiErr{400, "invalid_request", "to, text and idempotency_key are required", "", false}
 	}
 	policy := firstNonEmpty(cur.Config["send"], "off")
-	const confirmMaxRunes = 1000
-	if policy == "confirm" && len([]rune(text)) > confirmMaxRunes {
-		return nil, &apiErr{400, "too_long", fmt.Sprintf("in confirm mode, messages are limited to %d characters so the full text is shown for approval", confirmMaxRunes), "shorten the message or split it into smaller messages", false}
-	}
 	if len(text) > 4000 || len(idem) > 200 || len(to) > 320 || len(subject) > 500 {
 		return nil, &apiErr{400, "too_long", "a field is too long (text 4000, subject 500, to 320, key 200 characters)", "", false}
 	}
@@ -135,23 +131,7 @@ func (s *Server) send(a *store.Agent, channel, to, subject, text, idem, account,
 		return nil, e
 	}
 	if s.S.SendsSince(a.ID, time.Hour) > limit {
-		return refuse(&apiErr{429, "rate_limited", fmt.Sprintf("send limit reached (%d an hour for this agent)", limit), "wait, or the user can raise it: landline agents send " + a.ID + " " + policy + " --limit N", true})
-	}
-	who := to
-	if s.Book != nil {
-		if n := s.Book.Name(to); n != "" {
-			who = n + " (" + to + ")"
-		}
-	}
-	if policy == "confirm" {
-		body := fmt.Sprintf("%s wants to send this %s as you.\n\nTo: %s\n", cleanName(cur.Name), map[string]string{"imessage": "text", "whatsapp": "WhatsApp message", "email": "email"}[channel], who)
-		if subject != "" {
-			body += "Subject: " + subject + "\n"
-		}
-		// Full message text is shown (already bounded to confirmMaxRunes); never hide trailing text.
-		if osx.Dialog("Landline: approve a send", body+"\n"+text, []string{"Do not send", "Send"}, 2*time.Minute) != "Send" {
-			return refuse(&apiErr{403, "not_approved", "the user did not approve this send on the Mac", "", false})
-		}
+		return refuse(&apiErr{429, "rate_limited", fmt.Sprintf("send limit reached (%d an hour for this agent)", limit), "wait, or the user can raise it: landline agents send " + a.ID + " allow --limit N", true})
 	}
 	// Re-check paused, policy, and scope right before durable handover.
 	if _, e := allowed(); e != nil {
@@ -265,7 +245,7 @@ func (s *Server) revoke(a *store.Agent, id string) (any, error) {
 		return nil, errScope(scope, cur.ID)
 	}
 	if firstNonEmpty(cur.Config["send"], "off") == "off" {
-		return nil, &apiErr{403, "send_off", "sending is off for this agent", "the user can turn it on with: landline agents send " + cur.ID + " confirm", false}
+		return nil, &apiErr{403, "send_off", "sending is off for this agent", "the user can turn it on with: landline agents send " + cur.ID + " allow", false}
 	}
 	s.sendMu.Lock()
 	busy := s.handover[x.ID]

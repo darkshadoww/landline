@@ -1388,8 +1388,8 @@ func (s *Server) agentOne(w http.ResponseWriter, r *http.Request) {
 	}
 	in := body(r)
 	if v := in["send"]; v != "" {
-		if v != "off" && v != "confirm" && v != "allow" {
-			fail(w, 400, "send must be off, confirm or allow", "")
+		if v != "off" && v != "allow" {
+			fail(w, 400, "send must be off or allow", "")
 			return
 		}
 		a.Config["send"] = v

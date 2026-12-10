@@ -282,19 +282,16 @@ func agentsCmd(args []string) {
 		printReceipt(res.Receipt)
 	case "send":
 		if len(args) < 2 {
-			die(fmt.Errorf("usage: landline agents send <id> off|confirm|allow [--limit N]"))
+			die(fmt.Errorf("usage: landline agents send <id> off|allow [--limit N]"))
 		}
 		in := map[string]string{"send": args[1]}
 		if len(args) == 4 && args[2] == "--limit" {
 			in["send_limit"] = args[3]
 		}
-		if args[1] == "allow" && interactive && !confirm(args[0]+" will send texts and email as you with no prompt. Continue?", false) {
-			return
-		}
 		if err := call("POST", "/v1/agents/"+args[0], in, nil); err != nil {
 			die(err)
 		}
-		ok("%s send policy: %s", args[0], map[string]string{"off": "off", "confirm": "confirm (you approve each send on this Mac)", "allow": "allow (no prompt; rate limit and ledger still apply)"}[args[1]])
+		ok("%s send policy: %s", args[0], map[string]string{"off": "off", "allow": "allow (rate limit and ledger apply)"}[args[1]])
 	case "scopes":
 		if len(args) < 2 {
 			die(fmt.Errorf("usage: landline agents scopes <id> +calls:read -email:read"))
@@ -350,16 +347,13 @@ func printReceipt(rc api.Receipt) {
 
 // agentPerms is the answer of /v1/agents/<id>/permissions: toggles, never scope names.
 type agentPerms struct {
-	Sources   map[string]map[string]bool `json:"sources"`
-	Sensitive struct {
-		Confirm bool `json:"confirm_before_send"`
-	} `json:"sensitive"`
+	Sources map[string]map[string]bool `json:"sources"`
 }
 
-const permissionsUsage = "usage: landline agents permissions <id> [email.read=on messages.send=on confirm=on]"
+const permissionsUsage = "usage: landline agents permissions <id> [email.read=on messages.send=on]"
 
 // agentsPermissions prints the permission toggles of one agent, or changes the ones named as key=value.
-// Keys: <source>.<toggle> (messages, whatsapp, email, contacts, calls), confirm.
+// Keys: <source>.<toggle> (messages, whatsapp, email, contacts, calls).
 func agentsPermissions(args []string) {
 	if len(args) == 0 {
 		die(fmt.Errorf("%s", permissionsUsage))
@@ -373,8 +367,8 @@ func agentsPermissions(args []string) {
 		printPermissions(id, res)
 		return
 	}
-	sources, sensitive := map[string]map[string]bool{}, map[string]any{}
-	in := map[string]any{"sources": sources, "sensitive": sensitive}
+	sources := map[string]map[string]bool{}
+	in := map[string]any{"sources": sources}
 	for _, kv := range args[1:] {
 		k, v, found := strings.Cut(kv, "=")
 		on, isBool := map[string]bool{"on": true, "true": true, "yes": true, "off": false, "false": false, "no": false}[strings.ToLower(v)]
@@ -384,21 +378,13 @@ func agentsPermissions(args []string) {
 			die(fmt.Errorf("%q is not key=value. %s", kv, permissionsUsage))
 		case !isBool:
 			die(fmt.Errorf("%s must be on or off", k))
-		case k == "confirm":
-			sensitive["confirm_before_send"] = on
-			if !on {
-				if interactive && !confirm(id+" will send as you with no prompt on this Mac. Continue?", false) {
-					return
-				}
-				in["i_understand"] = true
-			}
 		case dotted:
 			if sources[src] == nil {
 				sources[src] = map[string]bool{}
 			}
 			sources[src][toggle] = on
 		default:
-			die(fmt.Errorf("unknown key %q. Keys: messages.read, messages.send, whatsapp.read, whatsapp.send, email.notify, email.read, email.send, contacts.read, contacts.write, calls.read, confirm", k))
+			die(fmt.Errorf("unknown key %q. Keys: messages.read, messages.send, whatsapp.read, whatsapp.send, email.notify, email.read, email.send, contacts.read, contacts.write, calls.read", k))
 		}
 	}
 	if err := call("POST", path, in, &res); err != nil {
@@ -424,8 +410,6 @@ func printPermissions(id string, p agentPerms) {
 	for _, src := range []string{"messages", "whatsapp", "email", "contacts", "calls"} {
 		say("  %-10s %-7s %-7s %-7s %s", src, mark(src, "notify"), mark(src, "read"), mark(src, "send"), mark(src, "write"))
 	}
-	onOff := map[bool]string{true: "on", false: "off"}
-	say("  confirm on this Mac before a send: %s", onOff[p.Sensitive.Confirm])
 }
 
 func agentsAdd(args []string) {

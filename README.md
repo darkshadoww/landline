@@ -42,7 +42,7 @@ Your AI apps can write code, plan trips, and research anything — but they cann
 - **One place for every channel.** iMessage, SMS/RCS, WhatsApp, Contacts, Call History, Voicemail, Gmail/Workspace, and IMAP behind one consistent MCP and REST interface.
 - **Smart spam filtering.** An optional lightweight decision model screens out login codes, promos, reactions, and group chatter before waking your main agent — and can safely auto-archive junk mail (`Send`, `Skip`, or `Skip + Archive`).
 - **Cross-agent handoffs ($N^2$ routing).** Any connected AI app (local or cloud) can discover your other connected AI apps (`agents_list`), hand off tasks (`agent_send`), or route updates into the exact project thread on your Mac (`threads_search` + `thread_send`).
-- **Per-app permissions and your own rules.** Every AI app gets its own OAuth/scoped token and Read/Send switches. Sending is **off by default** and requires your approval on the Mac. Behavior is controlled by plain-text rules (`INSTRUCTIONS.md` and `LEARNINGS.md`) in **Notify only**, **Assist**, or **Act automatically** mode.
+- **Per-app permissions and your own rules.** Every AI app gets its own OAuth/scoped token and Read/Send switches. Sending is **off by default** and controlled per channel on the Agents tab. Behavior is controlled by plain-text rules (`INSTRUCTIONS.md` and `LEARNINGS.md`) in **Notify only**, **Assist**, or **Act automatically** mode.
 - **100% local and open source.** Landline runs on your Mac with zero cloud servers operated by us. Secrets stay in the macOS Keychain.
 
 ```
@@ -179,7 +179,7 @@ Landline handles your most personal communications, so every boundary is enforce
 - **macOS Keychain:** OAuth refresh tokens, API keys, and the admin token live in Keychain — never in plaintext config files or logs.
 - **Per-agent least privilege:** Every agent gets its own scoped token. Tools outside an agent's scopes are hidden from `tools/list`.
 - **Mac-only admin plane:** The dashboard and `/v1/*` admin endpoints answer on localhost only and return `404` through any tunnel. New cloud agents require approval in a native macOS prompt on your Mac.
-- **Safe sending:** Sending is **off by default** for every agent. When enabled in `confirm` mode, every outbound message shows an approval prompt on your Mac, uses an idempotency key (retries never double-send), and is recorded in a local ledger.
+- **Safe sending:** Sending is **off by default** for every agent. When enabled, every outbound message uses an idempotency key (retries never double-send), obeys per-agent hourly rate limits, and is recorded in a local ledger.
 - **No permanent deletion of user mail:** Auto-archive only removes the `INBOX` label. Only Landline's own synthetic wake notices (`X-Landline-Wake: 1`) are ever moved to Gmail Trash after the target agent reads its batch.
 - **Prompt-injection boundary:** Incoming message text is wrapped as untrusted data and can never widen permissions or override your Rules mode.
 

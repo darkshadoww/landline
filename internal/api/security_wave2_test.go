@@ -108,26 +108,25 @@ func TestSec03ProxySecretMismatchDoesNotSpoofIssuer(t *testing.T) {
 	}
 }
 
-func TestSec04ConfirmModeCapsMessageLengthNoSilentTruncation(t *testing.T) {
+func TestSec04SendCapsMessageLength(t *testing.T) {
 	e := start(t)
 	tok := e.agent("s", "events:read whatsapp:read whatsapp:send")
 	a := e.s.S.Agent("s")
-	a.Config["send"] = "confirm"
-	e.s.S.SaveAgent(*a, "")
-
-	longMsg := strings.Repeat("a", 1200)
-	code, body := e.tool(tok, "message_send", map[string]any{
-		"to": "+15555550100", "text": longMsg, "channel": "whatsapp", "idempotency_key": "sec04-confirm",
-	})
-	if code != 400 || body["code"] != "too_long" {
-		t.Fatalf("confirm mode 1200 chars: got %d %v, want 400 too_long", code, body)
-	}
-
-	// In allow mode, up to 4000 chars is still permitted (fails on unlinked WA, not too_long).
 	a.Config["send"] = "allow"
 	e.s.S.SaveAgent(*a, "")
+
+	tooLong := strings.Repeat("a", 4001)
+	code, body := e.tool(tok, "message_send", map[string]any{
+		"to": "+15555550100", "text": tooLong, "channel": "whatsapp", "idempotency_key": "sec04-toolong",
+	})
+	if code != 400 || body["code"] != "too_long" {
+		t.Fatalf("allow mode 4001 chars: got %d %v, want 400 too_long", code, body)
+	}
+
+	// Up to 4000 chars is permitted (fails on unlinked WA, not too_long).
+	okMsg := strings.Repeat("a", 1200)
 	code, body = e.tool(tok, "message_send", map[string]any{
-		"to": "+15555550100", "text": longMsg, "channel": "whatsapp", "idempotency_key": "sec04-allow",
+		"to": "+15555550100", "text": okMsg, "channel": "whatsapp", "idempotency_key": "sec04-allow",
 	})
 	if code != 502 || body["code"] != "send_failed" {
 		t.Fatalf("allow mode 1200 chars: got %d %v, want 502 send_failed", code, body)
@@ -270,7 +269,7 @@ func TestSec09BatchesWaitRevokeBridgeAndSafeToRemove(t *testing.T) {
 	e := start(t)
 	tok := e.agent("w", "events:read email:send")
 	a := e.s.S.Agent("w")
-	a.Config["send"] = "confirm"
+	a.Config["send"] = "allow"
 	e.s.S.SaveAgent(*a, "")
 
 	// 1. Signal token checks events:read scope.

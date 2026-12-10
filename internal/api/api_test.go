@@ -1068,7 +1068,7 @@ func TestSendRevokeStates(t *testing.T) {
 			"reader": x.agent("reader", "events:read whatsapp:read"), "t": x.agent("t", "events:read messages:send")}
 		for _, id := range []string{"s", "t"} {
 			a := x.s.S.Agent(id)
-			a.Config["send"] = "confirm"
+			a.Config["send"] = "allow"
 			x.s.S.SaveAgent(*a, "")
 		}
 	}
@@ -1624,7 +1624,7 @@ func TestOldNamesGiveTheSameResultAsTheCanonicalTools(t *testing.T) {
 	e := start(t)
 	tok := e.agent("a", allScopes)
 	a := e.s.S.Agent("a")
-	a.Config["send"] = "confirm"
+	a.Config["send"] = "allow"
 	e.s.S.SaveAgent(*a, "")
 	for i := 0; i < 2; i++ {
 		e.publish("doorbell", fmt.Sprintf("ring number %d", i))
@@ -1998,7 +1998,7 @@ func TestSendStatusReportsDeliveryAndRevokes(t *testing.T) {
 	e := start(t)
 	tok := e.agent("s", "events:read whatsapp:read whatsapp:send")
 	a := e.s.S.Agent("s")
-	a.Config["send"] = "confirm"
+	a.Config["send"] = "allow"
 	e.s.S.SaveAgent(*a, "")
 	e.s.S.NewSend(store.Send{ID: "snd_1", AgentID: "s", Idem: "k1", Channel: "whatsapp", Recipient: "+15555550100", Preview: "hi"}, "h1")
 	code, body := e.tool(tok, "send_status", map[string]any{"id": "snd_1"})
@@ -2304,7 +2304,6 @@ func TestPermissionTogglesRoundTrip(t *testing.T) {
 	toggle := func(out map[string]any, src, name string) any {
 		return out["sources"].(map[string]any)[src].(map[string]any)[name]
 	}
-	sens := func(out map[string]any, name string) any { return out["sensitive"].(map[string]any)[name] }
 	scopes := func() string { return e.s.S.Agent("cx").Scopes }
 	policy := func() string { return firstNonEmpty(e.s.S.Agent("cx").Config["send"], "off") }
 
@@ -2313,8 +2312,7 @@ func TestPermissionTogglesRoundTrip(t *testing.T) {
 	want := map[string]any{"agent": "cx",
 		"sources": map[string]any{"messages": map[string]any{"read": true, "send": false}, "whatsapp": map[string]any{"read": true, "send": false},
 			"email":    map[string]any{"notify": true, "read": false, "send": false},
-			"contacts": map[string]any{"read": true, "write": false}, "calls": map[string]any{"read": true}},
-		"sensitive": map[string]any{"confirm_before_send": true}}
+			"contacts": map[string]any{"read": true, "write": false}, "calls": map[string]any{"read": true}}}
 	if code != 200 || !reflect.DeepEqual(out, want) {
 		t.Fatalf("GET permissions:\n got %v\nwant %v", out, want)
 	}
@@ -2328,7 +2326,7 @@ func TestPermissionTogglesRoundTrip(t *testing.T) {
 		t.Errorf("an unknown agent has permissions: %v", out)
 	}
 	e.agent("m", defaultScopes("muse"))
-	if _, out, _ := e.do("GET", "/v1/agents/m/permissions", "admin-secret", nil); toggle(out, "email", "read") != true || toggle(out, "email", "notify") != true || sens(out, "confirm_before_send") != true {
+	if _, out, _ := e.do("GET", "/v1/agents/m/permissions", "admin-secret", nil); toggle(out, "email", "read") != true || toggle(out, "email", "notify") != true {
 		t.Errorf("an agent that reads mail: %v", out)
 	}
 
@@ -2383,7 +2381,7 @@ func TestPermissionTogglesRoundTrip(t *testing.T) {
 	if code, out := post(map[string]any{"sources": map[string]any{"email": map[string]any{"send": true}}}); code != 400 || out["fix"] == nil || core.HasScope(scopes(), "email:send") {
 		t.Errorf("email.send on with email.read off: %d %v", code, out)
 	}
-	if code, out := post(map[string]any{"sources": map[string]any{"email": map[string]any{"read": true, "send": true}}}); code != 200 || toggle(out, "email", "send") != true || policy() != "confirm" || sens(out, "confirm_before_send") != true {
+	if code, out := post(map[string]any{"sources": map[string]any{"email": map[string]any{"read": true, "send": true}}}); code != 200 || toggle(out, "email", "send") != true || policy() != "allow" {
 		t.Fatalf("email read and send on together: %d %v, policy %s", code, out, policy())
 	}
 	if code, out := post(map[string]any{"sources": map[string]any{"email": map[string]any{"read": false}}}); code != 400 || out["fix"] == nil || !core.HasScope(scopes(), "email:read") {
@@ -2392,38 +2390,20 @@ func TestPermissionTogglesRoundTrip(t *testing.T) {
 	if code, out := post(map[string]any{"sources": map[string]any{"email": map[string]any{"notify": false}}}); code != 400 || out["fix"] == nil {
 		t.Errorf("email.notify off while email.read is on: %d %v", code, out)
 	}
-
-	// Sending with no prompt needs i_understand in the same request.
-	if code, out := post(map[string]any{"sensitive": map[string]any{"confirm_before_send": false}}); code != 400 || !strings.Contains(fmt.Sprint(out["fix"]), "i_understand") || policy() != "confirm" {
-		t.Errorf("confirm off without i_understand: %d %v, policy %s", code, out, policy())
-	}
-	if code, out := post(map[string]any{"sensitive": map[string]any{"confirm_before_send": false}, "i_understand": false}); code != 400 || policy() != "confirm" {
-		t.Errorf("confirm off with i_understand false: %d %v", code, out)
-	}
-	if code, out := post(map[string]any{"sensitive": map[string]any{"confirm_before_send": false}, "i_understand": true}); code != 200 || sens(out, "confirm_before_send") != false || policy() != "allow" {
-		t.Fatalf("confirm off with i_understand: %d %v, policy %s", code, out, policy())
-	}
 	if code, out := post(map[string]any{"sources": map[string]any{"messages": map[string]any{"send": true}}}); code != 200 || policy() != "allow" || toggle(out, "messages", "send") != true {
-		t.Errorf("one more send toggle keeps the choice the user made: %d, policy %s", code, policy())
+		t.Errorf("one more send toggle keeps allow policy: %d, policy %s", code, policy())
 	}
-	if code, out := post(map[string]any{"sensitive": map[string]any{"confirm_before_send": true}}); code != 200 || policy() != "confirm" || sens(out, "confirm_before_send") != true {
-		t.Errorf("confirm on again needs no i_understand: %d %v", code, out)
-	}
-	// No send toggle on: the policy is off, and the next send starts with the confirmation again.
-	post(map[string]any{"sensitive": map[string]any{"confirm_before_send": false}, "i_understand": true})
+	// No send toggle on: policy becomes off.
 	code, out = post(map[string]any{"sources": map[string]any{"messages": map[string]any{"send": false}, "email": map[string]any{"send": false}}})
-	if code != 200 || policy() != "off" || sens(out, "confirm_before_send") != true || strings.Contains(scopes(), ":send") {
+	if code != 200 || policy() != "off" || strings.Contains(scopes(), ":send") {
 		t.Fatalf("every send toggle off: %d %v, policy %s, scopes %s", code, out, policy(), scopes())
 	}
-	if code, out := post(map[string]any{"sensitive": map[string]any{"confirm_before_send": false}, "i_understand": true}); code != 400 || out["fix"] == nil {
-		t.Errorf("confirm off with no send toggle on: %d %v", code, out)
-	}
-	if code, _ := post(map[string]any{"sources": map[string]any{"whatsapp": map[string]any{"send": true}}}); code != 200 || policy() != "confirm" || !core.HasScope(scopes(), "whatsapp:send") {
+	if code, _ := post(map[string]any{"sources": map[string]any{"whatsapp": map[string]any{"send": true}}}); code != 200 || policy() != "allow" || !core.HasScope(scopes(), "whatsapp:send") {
 		t.Errorf("a send toggle after a reset: %d, policy %s", code, policy())
 	}
-	if code, _ := post(map[string]any{"sources": map[string]any{"whatsapp": map[string]any{"send": false, "read": true}, "messages": map[string]any{"send": true}}, "sensitive": map[string]any{"confirm_before_send": false}, "i_understand": true}); code != 200 || policy() != "allow" ||
+	if code, _ := post(map[string]any{"sources": map[string]any{"whatsapp": map[string]any{"send": false, "read": true}, "messages": map[string]any{"send": true}}}); code != 200 || policy() != "allow" ||
 		core.HasScope(scopes(), "whatsapp:send") || !core.HasScope(scopes(), "messages:send") {
-		t.Errorf("a send toggle and confirm off in one request: %d, policy %s, scopes %s", code, policy(), scopes())
+		t.Errorf("switching send channel in one request: %d, policy %s, scopes %s", code, policy(), scopes())
 	}
 
 	// Scope strings and unknown names are refused with a fix.
@@ -2446,7 +2426,7 @@ func TestPermissionTogglesRoundTrip(t *testing.T) {
 		t.Errorf("send scopes with the policy off show as on: %v", out)
 	}
 	code, out, _ = e.do("POST", "/v1/agents/stale/permissions", "admin-secret", map[string]any{"sources": map[string]any{"messages": map[string]any{"send": true}}})
-	if a := e.s.S.Agent("stale"); code != 200 || a.Config["send"] != "confirm" || !core.HasScope(a.Scopes, "messages:send") || core.HasScope(a.Scopes, "email:send") || core.HasScope(a.Scopes, "whatsapp:send") {
+	if a := e.s.S.Agent("stale"); code != 200 || a.Config["send"] != "allow" || !core.HasScope(a.Scopes, "messages:send") || core.HasScope(a.Scopes, "email:send") || core.HasScope(a.Scopes, "whatsapp:send") {
 		t.Errorf("one send toggle turned other channels on: %d %v", code, out)
 	}
 }

@@ -101,7 +101,6 @@ These replace the matching parts of later sections where they differ. What is bu
 ### Permissions: toggles, in setup and in the dashboard
 
 - For each source (texts, WhatsApp, email, contacts, calls) each agent has a Read toggle and, where it applies, a Send or Write toggle.
-- One sensitive setting sits next to them: confirm on the Mac before a send (on by default).
 - No scope names in the interface. The toggles map to scopes.
 
 ### Agent tools: a small set with one job each
