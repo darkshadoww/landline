@@ -803,7 +803,8 @@ function navItems(){
     {v:"sources",label:"Sources"},
     {v:"agents",label:"Agents"},
     {v:"rules",label:"Rules"},
-    {v:"perms",label:"Permissions"}
+    {v:"perms",label:"Permissions"},
+    {v:"settings",label:"Settings"}
   ];
 }
 function renderNav(){
@@ -829,7 +830,7 @@ function renderNav(){
     });
   }
   const sb=$("#settingsBtn");
-  if(sb){const on=view==="settings";sb.classList.toggle("active",on);sb.setAttribute("aria-pressed",String(on))}
+  if(sb){sb.hidden=setupDone;const on=view==="settings";sb.classList.toggle("active",on);sb.setAttribute("aria-pressed",String(on))}
 }
 
 function cleanupTabTimers(nextView){
@@ -2362,7 +2363,7 @@ $("#resetAll").onclick=()=>{
 // ---------- Activity & Health rendering ----------
 const lampOf=s=>s==="ok"?"ok":s==="error"?"bad":s==="off"||s==="not_paired"?"":"busy";
 function renderDash(){
-  $("#kill").hidden=false;$("#settingsBtn").hidden=false;
+  $("#kill").hidden=false;$("#settingsBtn").hidden=setupDone;
   $("#kill").classList.toggle("on",st.paused);$("#kill").textContent=st.paused?"Resume":"Pause";
   $("#statusPill").dataset.tip=st.paused?"Paused. External access, agent wakes, and outbound sends are off.":"Landline is running locally on this Mac and listening for new messages.";
 
