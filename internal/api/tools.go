@@ -43,7 +43,7 @@ func (s *Server) tools() []tool {
 		"messages_list":     {"messages:read", "whatsapp:read"},
 		"message_send":      {"messages:send", "whatsapp:send"},
 		"send_status":       {"messages:send", "whatsapp:send", "email:send"},
-		"email_label":       {"email:read", "email:notify"},
+		"email_label":       {"events:read", "email:read", "email:notify"},
 	}
 	destructive := map[string]bool{"message_send": true, "email_send": true, "contact_create": true}
 	localInbox := map[string]bool{"notify_user": true, "threads_search": true, "thread_read": true, "thread_send": true, "thread_create": true}

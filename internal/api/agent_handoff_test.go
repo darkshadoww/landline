@@ -622,4 +622,14 @@ func TestAgentSendCallbackRoundTrip(t *testing.T) {
 	if code != 200 || fuBack["target_agent_id"] != "chatgpt" || fuBack["expect_reply"] != false {
 		t.Fatalf("follow-up callback back failed: %d %v", code, fuBack)
 	}
+
+	// 7. Routed child threads (claude-code / codex with only events:read so they do not get duplicate email wakes)
+	// must still be allowed to see and call email_label without needing +email:read.
+	code, listRes, _ := e.do("POST", "/mcp", grokTok, map[string]any{"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": map[string]any{}})
+	if code != 200 {
+		t.Fatalf("tools/list for events:read agent failed: %d %v", code, listRes)
+	}
+	if !strings.Contains(mustJSON(listRes), `"email_label"`) {
+		t.Fatalf("email_label must be exposed to events:read agents (routed child threads): %s", mustJSON(listRes))
+	}
 }
