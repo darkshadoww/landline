@@ -420,6 +420,116 @@ func (a Adapter) createInApp(bin, token string) (string, error) {
 	return thread, nil
 }
 
+// codexGlobalWorkspaceRoots reads active and saved workspace roots from Codex's desktop global state.
+// Codex Desktop filters its sidebar by exact cwd match against these roots (unless a thread is in Pinned).
+func codexGlobalWorkspaceRoots() (active, saved []string) {
+	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if codexHome == "" {
+		codexHome = filepath.Join(agentHome(), ".codex")
+	}
+	b, err := os.ReadFile(filepath.Join(codexHome, ".codex-global-state.json"))
+	if err != nil {
+		return nil, nil
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(b, &raw) != nil {
+		return nil, nil
+	}
+	addRoots := func(dst *[]string, seen map[string]bool, v json.RawMessage) {
+		var list []string
+		if json.Unmarshal(v, &list) != nil {
+			return
+		}
+		for _, p := range list {
+			p = filepath.Clean(strings.TrimSpace(p))
+			if p == "" || p == "." || seen[p] {
+				continue
+			}
+			if st, serr := os.Stat(p); serr == nil && st.IsDir() {
+				seen[p] = true
+				*dst = append(*dst, p)
+			}
+		}
+	}
+	seenActive, seenSaved := map[string]bool{}, map[string]bool{}
+	for k, v := range raw {
+		switch {
+		case k == "active-workspace-roots" || strings.HasPrefix(k, "electron-owner-value:active-workspace-roots:"):
+			addRoots(&active, seenActive, v)
+		case k == "electron-saved-workspace-roots" || strings.HasPrefix(k, "electron-owner-value:electron-saved-workspace-roots:"):
+			addRoots(&saved, seenSaved, v)
+		}
+	}
+	return active, saved
+}
+
+func isWithinRoot(path, root string) bool {
+	if path == root {
+		return true
+	}
+	if root == string(os.PathSeparator) {
+		return strings.HasPrefix(path, root)
+	}
+	return strings.HasPrefix(path, root+string(os.PathSeparator))
+}
+
+func longestMatchingRoot(requested string, roots []string) string {
+	best := ""
+	for _, r := range roots {
+		if isWithinRoot(requested, r) && len(r) > len(best) {
+			best = r
+		}
+	}
+	return best
+}
+
+// resolveVisibleAppCWD maps a requested workspace path to a registered Codex Desktop workspace root
+// so newly created threads appear automatically in the app sidebar instead of hiding under an unregistered subfolder.
+func resolveVisibleAppCWD(requested string) (cwd string, matchedActive bool) {
+	active, saved := codexGlobalWorkspaceRoots()
+	req := strings.TrimSpace(requested)
+	if req != "" {
+		req = filepath.Clean(req)
+		// Exact match against an active root wins immediately.
+		for _, r := range active {
+			if req == r {
+				return r, true
+			}
+		}
+		// Exact match against a saved root keeps that workspace (caller will also pin if not active).
+		for _, r := range saved {
+			if req == r {
+				return r, false
+			}
+		}
+		// Subfolder of an active root (for example ~/work/package-tracking -> ~) lands right in the active sidebar.
+		if r := longestMatchingRoot(req, active); r != "" {
+			return r, true
+		}
+		// Subfolder of a saved root maps to that saved workspace root.
+		if r := longestMatchingRoot(req, saved); r != "" {
+			return r, false
+		}
+	}
+	if len(active) > 0 {
+		return active[0], true
+	}
+	if len(saved) > 0 {
+		return saved[0], false
+	}
+	if req != "" {
+		if st, err := os.Stat(req); err == nil && st.IsDir() {
+			return req, false
+		}
+	}
+	if h := agentHome(); h != "" {
+		if st, err := os.Stat(h); err == nil && st.IsDir() {
+			return h, false
+		}
+	}
+	return store.Home(), false
+}
+
 // CreateThreadInApp creates a new visible Codex thread in the ChatGPT desktop app, sets its title,
 // and delivers the initial task message.
 func CreateThreadInApp(ctx context.Context, title, workspace, message string) (threadID, response string, err error) {
@@ -427,11 +537,14 @@ func CreateThreadInApp(ctx context.Context, title, workspace, message string) (t
 	if bin == "" {
 		return "", "", errors.New("ChatGPT app Codex runtime not found")
 	}
-	cwd := strings.TrimSpace(workspace)
-	if cwd == "" {
-		cwd = store.Home()
-	} else if st, serr := os.Stat(cwd); serr != nil || !st.IsDir() {
-		cwd = store.Home()
+	reqWS := strings.TrimSpace(workspace)
+	cwd, matchedActive := resolveVisibleAppCWD(reqWS)
+	prompt := message
+	if reqWS != "" {
+		cleanReq := filepath.Clean(reqWS)
+		if cleanReq != cwd && !strings.Contains(prompt, cleanReq) {
+			prompt = "Task working directory: " + cleanReq + "\n\n" + prompt
+		}
 	}
 	a := Adapter{Timeout: 3 * time.Minute}
 	rt, err := a.startRT(ctx, bin, "")
@@ -456,7 +569,11 @@ func CreateThreadInApp(ctx context.Context, title, workspace, message string) (t
 	if t := strings.TrimSpace(title); t != "" {
 		rt.call(ctx, "thread/name/set", map[string]any{"threadId": thread, "name": t}, nil)
 	}
-	said, err := rt.turn(ctx, thread, message)
+	if !matchedActive {
+		// Pin when cwd is not in the user's active sidebar roots so the thread is still immediately visible.
+		a.pin(ctx, rt, thread)
+	}
+	said, err := rt.turn(ctx, thread, prompt)
 	return thread, said, err
 }
 

@@ -1503,6 +1503,11 @@ func validWorkspaceDir(ws string) string {
 			return ws
 		}
 	}
+	if h := homeDir(); h != "" {
+		if st, err := os.Stat(h); err == nil && st.IsDir() {
+			return h
+		}
+	}
 	return store.Home()
 }
 
@@ -1562,9 +1567,12 @@ func createAgyCLI(ctx context.Context, title, workspace, message string) (*SendR
 }
 
 func createCodex(ctx context.Context, title, workspace, message string) (*SendResult, error) {
-	cwd := validWorkspaceDir(workspace)
+	reqWS := strings.TrimSpace(workspace)
+	if strings.HasPrefix(reqWS, "~/") {
+		reqWS = filepath.Join(homeDir(), reqWS[2:])
+	}
 	if codex.AppRuntime() != "" {
-		id, resp, err := codex.CreateThreadInApp(ctx, title, cwd, message)
+		id, resp, err := codex.CreateThreadInApp(ctx, title, reqWS, message)
 		if err == nil && id != "" {
 			return &SendResult{
 				OK:       true,
@@ -1578,6 +1586,7 @@ func createCodex(ctx context.Context, title, workspace, message string) (*SendRe
 			}, nil
 		}
 	}
+	cwd := validWorkspaceDir(reqWS)
 	bin := osx.CodexPath()
 	if bin == "" {
 		return nil, fmt.Errorf("Codex CLI / ChatGPT app not found on this Mac")

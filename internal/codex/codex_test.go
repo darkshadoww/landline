@@ -190,3 +190,42 @@ func TestAppRTConcurrentCallsTurnCompletedAndReleaseQueueCheck(t *testing.T) {
 		t.Fatal("release() did not call thread/unsubscribe when thread queue was empty")
 	}
 }
+
+func TestResolveVisibleAppCWD(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("LANDLINE_AGENT_HOME", home)
+	t.Setenv("CODEX_HOME", "")
+
+	savedRoot := filepath.Join(home, "projects", "crm")
+	subWork := filepath.Join(home, "work", "package-tracking")
+	if err := os.MkdirAll(savedRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subWork, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateJSON, _ := json.Marshal(map[string]any{
+		"electron-owner-value:active-workspace-roots:abc":         []string{home},
+		"electron-owner-value:electron-saved-workspace-roots:abc": []string{savedRoot, home},
+	})
+	if err := os.WriteFile(filepath.Join(codexDir, ".codex-global-state.json"), stateJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Subfolder of active root maps up to active root so Codex Desktop sidebar displays it.
+	if cwd, active := resolveVisibleAppCWD(subWork); cwd != home || !active {
+		t.Fatalf("resolveVisibleAppCWD(subWork) = (%q, %v), want (%q, true)", cwd, active, home)
+	}
+	// Empty workspace picks the active root instead of Landline's data directory.
+	if cwd, active := resolveVisibleAppCWD(""); cwd != home || !active {
+		t.Fatalf("resolveVisibleAppCWD(\"\") = (%q, %v), want (%q, true)", cwd, active, home)
+	}
+	// Exact saved root keeps that workspace and flags active=false so caller pins if needed.
+	if cwd, active := resolveVisibleAppCWD(savedRoot); cwd != savedRoot || active {
+		t.Fatalf("resolveVisibleAppCWD(savedRoot) = (%q, %v), want (%q, false)", cwd, active, savedRoot)
+	}
+}
