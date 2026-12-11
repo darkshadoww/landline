@@ -81,13 +81,14 @@ type ThreadContext struct {
 	Turns         []Turn `json:"turns"`
 }
 
-// SendResult is the receipt of Send.
+// SendResult is the receipt of Send or Create.
 type SendResult struct {
 	OK       bool   `json:"ok"`
 	Harness  string `json:"harness"`
 	ThreadID string `json:"thread_id"`
+	Title    string `json:"title,omitempty"`
 	Channel  string `json:"channel"`
-	Status   string `json:"status"` // delivered | queued
+	Status   string `json:"status"` // created | delivered | queued
 	Response string `json:"response,omitempty"`
 	SentAt   string `json:"sent_at"`
 }
@@ -1463,11 +1464,195 @@ func Send(ctx context.Context, harness, threadID, title, message string) (*SendR
 		return sendClaude(ctx, threadID, message)
 	case "antigravity-cli", "agy":
 		return sendAgyCLI(ctx, threadID, message)
-	case "antigravity-app":
+	case "antigravity-app", "antigravity":
 		return sendAgyApp(ctx, threadID, title, message)
 	default:
 		return nil, fmt.Errorf("unknown harness %q (supported: codex, claude-code, antigravity-app, antigravity-cli)", harness)
 	}
+}
+
+// Create starts a brand-new visible thread in the named local harness and sends its initial message.
+func Create(ctx context.Context, harness, title, workspace, message string) (*SendResult, error) {
+	message = strings.TrimSpace(message)
+	title = strings.TrimSpace(title)
+	workspace = strings.TrimSpace(workspace)
+	if message == "" {
+		return nil, fmt.Errorf("message is required")
+	}
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "antigravity-app", "antigravity", "agy-app":
+		return createAgyApp(ctx, title, message)
+	case "antigravity-cli", "agy":
+		return createAgyCLI(ctx, title, workspace, message)
+	case "codex":
+		return createCodex(ctx, title, workspace, message)
+	case "claude-code", "claude":
+		return createClaude(ctx, title, workspace, message)
+	default:
+		return nil, fmt.Errorf("unknown harness %q (supported: codex, claude-code, antigravity-app, antigravity-cli)", harness)
+	}
+}
+
+func validWorkspaceDir(ws string) string {
+	ws = strings.TrimSpace(ws)
+	if ws != "" {
+		if strings.HasPrefix(ws, "~/") {
+			ws = filepath.Join(homeDir(), ws[2:])
+		}
+		if st, err := os.Stat(ws); err == nil && st.IsDir() {
+			return ws
+		}
+	}
+	return store.Home()
+}
+
+func createAgyApp(ctx context.Context, title, message string) (*SendResult, error) {
+	if title == "" {
+		title = "Landline task"
+	}
+	id, err := antigravity.CreateAppConversation(ctx, title, message, false)
+	if err != nil {
+		return nil, err
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "antigravity-app",
+		ThreadID: id,
+		Title:    title,
+		Channel:  "antigravity-sidecar-bridge",
+		Status:   "created",
+		SentAt:   store.Now(),
+	}, nil
+}
+
+func createAgyCLI(ctx context.Context, title, workspace, message string) (*SendResult, error) {
+	bin := antigravity.Path()
+	if bin == "" {
+		return nil, fmt.Errorf("Antigravity CLI (`agy`) not found on this Mac")
+	}
+	cmd := osx.Command(ctx, bin, "--output-format", "json", "--dangerously-skip-permissions", "--disable-slash-commands", "-p="+message)
+	cmd.Dir = validWorkspaceDir(workspace)
+	cmd.Stdin = strings.NewReader("")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		tail := strings.TrimSpace(errb.String() + " " + out.String())
+		return nil, fmt.Errorf("agy create failed: %s", store.Clip(tail, 400))
+	}
+	var res struct {
+		ConversationID string `json:"conversation_id"`
+		Status         string `json:"status"`
+		Response       string `json:"response"`
+		Error          string `json:"error"`
+	}
+	json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res)
+	if res.Error != "" || res.ConversationID == "" {
+		return nil, fmt.Errorf("agy create returned no conversation id: %s", store.Clip(res.Error+" "+out.String(), 300))
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "antigravity-cli",
+		ThreadID: res.ConversationID,
+		Title:    title,
+		Channel:  "agy-cli-conversation",
+		Status:   "created",
+		Response: store.Clip(strings.TrimSpace(res.Response), 500),
+		SentAt:   store.Now(),
+	}, nil
+}
+
+func createCodex(ctx context.Context, title, workspace, message string) (*SendResult, error) {
+	cwd := validWorkspaceDir(workspace)
+	if codex.AppRuntime() != "" {
+		id, resp, err := codex.CreateThreadInApp(ctx, title, cwd, message)
+		if err == nil && id != "" {
+			return &SendResult{
+				OK:       true,
+				Harness:  "codex",
+				ThreadID: id,
+				Title:    title,
+				Channel:  "codex-app-runtime",
+				Status:   "created",
+				Response: store.Clip(strings.TrimSpace(resp), 500),
+				SentAt:   store.Now(),
+			}, nil
+		}
+	}
+	bin := osx.CodexPath()
+	if bin == "" {
+		return nil, fmt.Errorf("Codex CLI / ChatGPT app not found on this Mac")
+	}
+	cmd := osx.Command(ctx, bin, "exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--json", message)
+	cmd.Dir = cwd
+	cmd.Stdin = nil
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("codex create failed: %s", store.Clip(strings.TrimSpace(out.String()), 400))
+	}
+	id := ""
+	sc := bufio.NewScanner(bytes.NewReader(out.Bytes()))
+	sc.Buffer(make([]byte, 1<<16), 1<<22)
+	for sc.Scan() {
+		var m map[string]any
+		if json.Unmarshal(sc.Bytes(), &m) == nil {
+			if t, ok := m["thread_id"].(string); ok && t != "" {
+				id = t
+				break
+			}
+		}
+	}
+	if id == "" {
+		return nil, fmt.Errorf("codex exec returned no thread id")
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "codex",
+		ThreadID: id,
+		Title:    title,
+		Channel:  "codex-exec",
+		Status:   "created",
+		SentAt:   store.Now(),
+	}, nil
+}
+
+func createClaude(ctx context.Context, title, workspace, message string) (*SendResult, error) {
+	bin := claudecode.Path()
+	if bin == "" {
+		return nil, fmt.Errorf("Claude Code CLI (`claude`) not found on this Mac")
+	}
+	args := []string{"-p", "--output-format", "json", "--permission-mode", "bypassPermissions"}
+	if title != "" {
+		args = append(args, "--name", title)
+	}
+	cmd := osx.Command(ctx, bin, args...)
+	cmd.Dir = validWorkspaceDir(workspace)
+	cmd.Stdin = strings.NewReader(message)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		tail := strings.TrimSpace(errb.String() + " " + out.String())
+		return nil, fmt.Errorf("claude create failed: %s", store.Clip(tail, 400))
+	}
+	var res struct {
+		SessionID string `json:"session_id"`
+		Result    string `json:"result"`
+		IsError   bool   `json:"is_error"`
+	}
+	json.Unmarshal(bytes.TrimSpace(out.Bytes()), &res)
+	if res.IsError || res.SessionID == "" {
+		return nil, fmt.Errorf("claude create failed: %s", store.Clip(res.Result+" "+out.String(), 300))
+	}
+	return &SendResult{
+		OK:       true,
+		Harness:  "claude-code",
+		ThreadID: res.SessionID,
+		Title:    title,
+		Channel:  "claude-cli",
+		Status:   "created",
+		Response: store.Clip(strings.TrimSpace(res.Result), 500),
+		SentAt:   store.Now(),
+	}, nil
 }
 
 func tailTurns(turns []Turn, maxTurns int) []Turn {

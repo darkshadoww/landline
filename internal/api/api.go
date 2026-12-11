@@ -60,8 +60,9 @@ type Server struct {
 	// agent has successfully read or acknowledged its batch so synthetic wake notices can be trashed out of All Mail.
 	OnBatchRead func(agentID, batchID string)
 	OnBatchAck  func(agentID, batchID string)
-	// SendToThread overrides threads.Send for direct local-thread routing and callback replies (tests inject a spy).
+	// SendToThread and CreateThread override threads.Send / threads.Create for local-thread routing and callbacks (tests inject spies).
 	SendToThread func(ctx context.Context, harness, threadID, title, message string) (*threads.SendResult, error)
+	CreateThread func(ctx context.Context, harness, title, workspace, message string) (*threads.SendResult, error)
 	pending       sync.Map // OAuth requests waiting for consent on the Mac
 	unauth        rateWindow
 	agentIDMu     sync.Mutex // serializes OAuth agent ID allocation

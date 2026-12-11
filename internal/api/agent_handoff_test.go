@@ -541,4 +541,75 @@ func TestAgentSendCallbackRoundTrip(t *testing.T) {
 		t.Fatalf("thread_send missing callback note: %+v", threadCalls)
 	}
 	threadMu.Unlock()
+
+	// 5. thread_create and agent_send(new_thread=true) spawn new visible local threads with callback injection.
+	type createCall struct{ harness, title, workspace, message string }
+	createCalls := []createCall{}
+	e.s.CreateThread = func(_ context.Context, harness, title, workspace, message string) (*threads.SendResult, error) {
+		threadMu.Lock()
+		defer threadMu.Unlock()
+		createCalls = append(createCalls, createCall{harness, title, workspace, message})
+		return &threads.SendResult{OK: true, Harness: harness, ThreadID: "new-conv-123", Title: title, Channel: "mock-create", Status: "created"}, nil
+	}
+
+	// 5a. Cloud agent (Dot) calls agent_send(agent_id="antigravity", new_thread=true, title="Tahoe Split", message=...)
+	code, ntRes, _ := e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{
+		"agent_id": "antigravity", "new_thread": true, "title": "Tahoe Split", "workspace": "/tmp", "message": "Track shared expenses",
+	})
+	if code != 200 || ntRes["new_thread"] != true || ntRes["harness"] != "antigravity-app" || ntRes["thread_id"] != "new-conv-123" {
+		t.Fatalf("agent_send new_thread=true failed: %d %v", code, ntRes)
+	}
+	ntHndID, _ := ntRes["handoff_id"].(string)
+	threadMu.Lock()
+	if len(createCalls) != 1 || createCalls[0].harness != "antigravity-app" || createCalls[0].title != "Tahoe Split" || !strings.Contains(createCalls[0].message, ntHndID) || !strings.Contains(createCalls[0].message, "AGENTS.md") {
+		t.Fatalf("CreateThread did not get expected callback+global note: %+v", createCalls)
+	}
+	threadMu.Unlock()
+
+	// 5b. Cloud agent calls thread_create directly -> returns thread_id + handoff_id, and Antigravity replies back with ONLY in_reply_to!
+	code, tcRes, _ := e.do("POST", "/v1/tools/thread_create", dotTok, map[string]any{
+		"harness": "antigravity-app", "title": "Direct New Thread", "message": "Handle this in a dedicated thread",
+	})
+	if code != 200 || tcRes["thread_id"] != "new-conv-123" || tcRes["harness"] != "antigravity-app" {
+		t.Fatalf("thread_create failed: %d %v", code, tcRes)
+	}
+	tcHndID := tcRes["handoff_id"].(string)
+	code, tcReply, _ := e.do("POST", "/v1/tools/agent_send", agyTok, map[string]any{
+		"in_reply_to": tcHndID, "message": "New thread finished the task.",
+	})
+	if code != 200 || tcReply["target_agent_id"] != "chatgpt" || tcReply["in_reply_to"] != tcHndID {
+		t.Fatalf("callback from thread_create failed: %d %v", code, tcReply)
+	}
+
+	// 5c. agent_send(new_thread=true) to a cloud agent cleanly returns 400.
+	code, _, _ = e.do("POST", "/v1/tools/agent_send", agyTok, map[string]any{
+		"agent_id": "grok", "new_thread": true, "message": "invalid for cloud",
+	})
+	if code != 400 {
+		t.Fatalf("new_thread=true to cloud agent: got %d, want 400", code)
+	}
+
+	// 6. Follow-up reply with explicit expect_reply=true emits top-level callback on batch_read and stores KV for next callback.
+	code, fuRes, _ := e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{
+		"agent_id": "grok", "in_reply_to": hndID, "expect_reply": true, "title": "Follow-up", "message": "One more question",
+	})
+	if code != 200 || fuRes["expect_reply"] != true {
+		t.Fatalf("follow-up with expect_reply=true failed: %d %v", code, fuRes)
+	}
+	fuHndID := fuRes["handoff_id"].(string)
+	code, fuRead, _ := e.do("POST", "/v1/tools/batch_read", grokTok, map[string]any{"batch_id": fuRes["batch_id"].(string)})
+	if code != 200 {
+		t.Fatalf("follow-up batch_read: %d %v", code, fuRead)
+	}
+	fuCB, _ := fuRead["callback"].(map[string]any)
+	if fuCB == nil || fuCB["handoff_id"] != fuHndID {
+		t.Fatalf("follow-up with expect_reply=true missing top-level callback: %v", fuRead)
+	}
+	// Grok replies back using ONLY in_reply_to=fuHndID (auto-resolves chatgpt from KV).
+	code, fuBack, _ := e.do("POST", "/v1/tools/agent_send", grokTok, map[string]any{
+		"in_reply_to": fuHndID, "message": "Answered follow-up.",
+	})
+	if code != 200 || fuBack["target_agent_id"] != "chatgpt" || fuBack["expect_reply"] != false {
+		t.Fatalf("follow-up callback back failed: %d %v", code, fuBack)
+	}
 }

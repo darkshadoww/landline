@@ -420,6 +420,46 @@ func (a Adapter) createInApp(bin, token string) (string, error) {
 	return thread, nil
 }
 
+// CreateThreadInApp creates a new visible Codex thread in the ChatGPT desktop app, sets its title,
+// and delivers the initial task message.
+func CreateThreadInApp(ctx context.Context, title, workspace, message string) (threadID, response string, err error) {
+	bin := AppRuntime()
+	if bin == "" {
+		return "", "", errors.New("ChatGPT app Codex runtime not found")
+	}
+	cwd := strings.TrimSpace(workspace)
+	if cwd == "" {
+		cwd = store.Home()
+	} else if st, serr := os.Stat(cwd); serr != nil || !st.IsDir() {
+		cwd = store.Home()
+	}
+	a := Adapter{Timeout: 3 * time.Minute}
+	rt, err := a.startRT(ctx, bin, "")
+	if err != nil {
+		return "", "", err
+	}
+	thread := ""
+	defer func() {
+		if thread != "" {
+			rt.release(thread)
+		} else {
+			rt.stop()
+		}
+	}()
+	var started struct{ Thread struct{ ID string } }
+	if err := rt.call(ctx, "thread/start", map[string]any{"cwd": cwd, "approvalPolicy": "never", "sandbox": "danger-full-access"}, &started); err != nil {
+		return "", "", err
+	}
+	if thread = started.Thread.ID; thread == "" {
+		return "", "", errors.New("Codex created a thread but returned no id")
+	}
+	if t := strings.TrimSpace(title); t != "" {
+		rt.call(ctx, "thread/name/set", map[string]any{"threadId": thread, "name": t}, nil)
+	}
+	said, err := rt.turn(ctx, thread, message)
+	return thread, said, err
+}
+
 // pin moves the thread into the section named "Pinned", which the app shows as pinned threads.
 func (a Adapter) pin(ctx context.Context, rt *appRT, thread string) bool {
 	var sections struct{ Data []struct{ ID, Name string } }

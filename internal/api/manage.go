@@ -1992,7 +1992,7 @@ POST %s/v1/tools/<name> with header "Authorization: Bearer <access token>" and a
 | Send an email | email_send |
 | Check a send or take it back | send_status |
 | Send an urgent macOS / ntfy alert | notify_user |
-| Find, inspect, or route to an existing local task thread | threads_search, thread_read, thread_send |
+| Find, inspect, create, or route to a local task thread | threads_search, thread_read, thread_create, thread_send |
 | Discover or hand off a task to ANY connected agent (local or cloud: Codex, Claude, Antigravity, Dots, Grok Bot, Muse) | agents_list, agent_send |
 | Keep a note for your later wakes | learnings_add |
 
@@ -2031,7 +2031,7 @@ You have a tool only when the user gave you its scope; whoami lists your scopes.
 		}
 		sb.WriteString("\nSee \"Handle a wake\" step 4 above for cross-thread routing rules (including immediate delivery to busy threads).\n")
 	}
-	sb.WriteString("\n## Cross-agent routing (all local and cloud agents)\n\nUse `agents_list` to discover connected Landline agents and `agent_send` to wake any of them with a task handoff (`source=\"agent\"`, `kind=\"handoff\"`).\n- `agent_send` works like HTTP with a callback: callers pass only their message body (plus optional `reply_harness` + `reply_thread_id` for a specific local thread). Landline generates a `handoff_id` and automatically injects a `callback` object and instruction into the target's `batch_read`.\n- When handling a handoff batch, follow \"Handle a wake\" step 1 (read global instruction files and relevant installed skills), complete the task, notify the caller back via `agent_send(agent_id=<caller>, in_reply_to=<handoff_id>, message=<concise result>)` (Landline auto-routes replies back to the originating thread or agent and suppresses reply loops), and then call `batch_ack`. Never auto-reply to a `handoff_reply`.\n")
+	sb.WriteString("\n## Cross-agent routing (all local and cloud agents)\n\nUse `agents_list` to discover connected Landline agents and `agent_send` to wake any of them with a task handoff (`source=\"agent\"`, `kind=\"handoff\"`).\n- `agent_send` works like HTTP with a callback: callers pass only their message body (pass `new_thread=true` to spawn a brand-new visible thread in Antigravity, Codex, or Claude Code instead of waking the agent's inbox thread, or pass `reply_harness` + `reply_thread_id` so a specific local thread receives the callback; use `thread_create` directly to create a local thread). Landline generates a `handoff_id` and automatically injects a `callback` object and instruction.\n- When handling a handoff batch, follow \"Handle a wake\" step 1 (read global instruction files and relevant installed skills), complete the task, notify the caller back via `agent_send(agent_id=<caller>, in_reply_to=<handoff_id>, message=<concise result>)` (Landline auto-routes replies back to the originating thread or agent and suppresses reply loops), and then call `batch_ack`. Never auto-reply to a `handoff_reply` unless `expect_reply` is explicitly `true`.\n")
 	sb.WriteString("\n## Scheduled check (for agents with no wake)\n\nRun hourly, or as often as your scheduler allows: call rules_read and batches_pending; for each batch call batch_read, handle it by the user's live rules, then call batch_ack. If there are no batches, stop without a message to the user.\n")
 	return sb.String()
 }
