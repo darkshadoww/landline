@@ -130,6 +130,7 @@ func TestDeliverSingleAccountInsertsAndAutoTrashesAfterRead(t *testing.T) {
 		"From: Landline <landline-wake@example.com>",
 		"To: alice@example.com",
 		"X-Landline-Wake: 1",
+		"X-Landline-Event-Kinds: 1 email/people",
 		"Landline wake [dots]: batch bat_123",
 	} {
 		if !strings.Contains(raw, want) {

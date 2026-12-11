@@ -16,16 +16,18 @@ import (
 // Modes are the three ways an inbox agent can work. Each is a short list of rules under the heading
 // "## Mode: <name>", which the user can change like every other line of the file.
 var Modes = []struct{ ID, Label, Summary, Block string }{
-	{"none", "Notify only", "Summarizes important messages. Never drafts or sends.",
+	{"none", "Notify only", "Summarizes important messages. Never drafts or sends externally.",
 		`## Mode: Notify only
 - Summarize what arrived and why it matters. Keep it short.
-- Never draft, send, pay, book, or delete anything.
-- Overrides proactive rules in other instruction files.`},
+- Never draft, send, pay, book, or delete external messages or actions.
+- Applies to external inbox actions only; internal cross-agent messaging (agent_send), thread routing (thread_send/thread_create), and triage labels (email_label) remain allowed.
+- Overrides proactive external-action rules in other instruction files.`},
 	{"assist", "Assist", "Drafts replies and plans for you.",
 		`## Mode: Assist
 - Prepare a draft or next-step plan where I do that work.
-- Never send, pay, book, or delete anything. I do the last step.
-- Overrides proactive rules in other instruction files.`},
+- Never send, pay, book, or delete external messages or actions. I do the last step.
+- Applies to external inbox actions only; internal cross-agent messaging (agent_send), thread routing (thread_send/thread_create), and triage labels (email_label) remain allowed.
+- Overrides proactive external-action rules in other instruction files.`},
 	{"act", "Act automatically", "Handles next steps within the permissions you grant on the Agents tab.",
 		`## Mode: Act automatically
 - Complete the next step within the permissions granted on the Agents tab.

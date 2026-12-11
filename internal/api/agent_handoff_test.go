@@ -485,6 +485,16 @@ func TestAgentSendCallbackRoundTrip(t *testing.T) {
 	if _, hasCB := dotRead["callback"]; hasCB {
 		t.Fatalf("handoff_reply must NOT inject a callback (prevents infinite loops): %v", dotRead)
 	}
+	if dotRead["sender_trust"] != "owner_connected_agent" {
+		t.Fatalf("expected sender_trust=owner_connected_agent on handoff_reply batch_read: %v", dotRead)
+	}
+	hr, _ := dotRead["handoff_reply"].(map[string]any)
+	if hr == nil || hr["delivery"] != "landline_agent_send" || hr["in_reply_to"] != hndID || hr["from_agent"] != "grokbot" {
+		t.Fatalf("batch_read missing structured handoff_reply envelope: %v", dotRead)
+	}
+	if hi, _ := dotRead["handoff_instructions"].(string); !strings.Contains(hi, "landline_agent_send") && !strings.Contains(hi, "Landline agent_send") {
+		t.Fatalf("handoff_instructions missing agent_send delivery note: %q", hi)
+	}
 	replyEv := dotRead["events"].([]any)[0].(map[string]any)
 	if replyEv["kind"] != "handoff_reply" || replyEv["text"] != "Enterprise plan is $49/mo." {
 		t.Fatalf("unexpected handoff_reply event: %v", replyEv)
