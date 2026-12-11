@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/delty/landline/internal/emailwake"
 	"github.com/delty/landline/internal/store"
+	"github.com/delty/landline/internal/threads"
 )
 
 type spyAdapter struct {
@@ -391,4 +393,152 @@ func TestSkillEndpointEmbedsLiveRulesOnlyWhenLocalOrAuthenticated(t *testing.T) 
 	if !foundTool {
 		t.Fatal("thread_send tool not found in baseTools")
 	}
+}
+
+func TestAgentSendCallbackRoundTrip(t *testing.T) {
+	e := start(t)
+	ewSpy := &spyAdapter{}
+	whSpy := &spyAdapter{}
+	agySpy := &spyAdapter{}
+	e.s.P.Adapters[emailwake.Kind] = ewSpy
+	e.s.P.Adapters["webhook"] = whSpy
+	e.s.P.Adapters["antigravity"] = agySpy
+
+	var threadMu sync.Mutex
+	type threadCall struct{ harness, threadID, title, message string }
+	threadCalls := []threadCall{}
+	e.s.SendToThread = func(_ context.Context, harness, threadID, title, message string) (*threads.SendResult, error) {
+		threadMu.Lock()
+		defer threadMu.Unlock()
+		threadCalls = append(threadCalls, threadCall{harness, threadID, title, message})
+		return &threads.SendResult{OK: true, Harness: harness, ThreadID: threadID, Status: "sent"}, nil
+	}
+
+	dotTok := e.agent("chatgpt", "events:read email:read")
+	cg := e.s.S.Agent("chatgpt")
+	cg.Kind = "cloud"
+	cg.Name = "ChatGPT (Dot)"
+	cg.Config = map[string]string{"product": "dots", "wake_mode": emailwake.Kind, "from_account": "u@gmail.com", "to_email": "u@gmail.com"}
+	e.s.S.SaveAgent(*cg, "")
+
+	grokTok := e.agent("grokbot", "events:read")
+	gb := e.s.S.Agent("grokbot")
+	gb.Kind = "webhook"
+	gb.Name = "Grok Bot"
+	gb.Config = map[string]string{"product": "grokbot", "url": "https://example.invalid/hook"}
+	e.s.S.SaveAgent(*gb, "")
+
+	agyTok := e.agent("antigravity", "events:read")
+	ag := e.s.S.Agent("antigravity")
+	ag.Kind = "antigravity"
+	ag.Name = "Antigravity"
+	ag.Config = map[string]string{"thread_id": "agy-inbox"}
+	e.s.S.SaveAgent(*ag, "")
+
+	// 1. Agent-to-agent callback: Dot sends body only -> Grok Bot receives callback envelope + injected line -> replies with in_reply_to only -> Dot receives handoff_reply with NO callback (no loop).
+	code, sendRes, _ := e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{
+		"agent_id": "grok", "title": "Check pricing", "message": "Find enterprise plan price.",
+	})
+	if code != 200 || sendRes["expect_reply"] != true {
+		t.Fatalf("dot->grok handoff failed: %d %v", code, sendRes)
+	}
+	hndID, _ := sendRes["handoff_id"].(string)
+	batID, _ := sendRes["batch_id"].(string)
+	if !strings.HasPrefix(hndID, "hnd_") || batID == "" {
+		t.Fatalf("expected hnd_ handoff_id and batch_id, got %v", sendRes)
+	}
+
+	code, grokRead, _ := e.do("POST", "/v1/tools/batch_read", grokTok, map[string]any{"batch_id": batID})
+	if code != 200 {
+		t.Fatalf("grok batch_read: %d %v", code, grokRead)
+	}
+	cb, _ := grokRead["callback"].(map[string]any)
+	cbArgs, _ := cb["arguments"].(map[string]any)
+	if cb == nil || cb["tool"] != "agent_send" || cbArgs["agent_id"] != "chatgpt" || cbArgs["in_reply_to"] != hndID || cbArgs["title"] != "Re: Check pricing" {
+		t.Fatalf("unexpected callback object in batch_read: %v", cb)
+	}
+	if hi, _ := grokRead["handoff_instructions"].(string); !strings.Contains(hi, "in_reply_to="+`"`+hndID+`"`) || !strings.Contains(hi, "notify the caller back") {
+		t.Fatalf("handoff_instructions missing injected callback line: %q", hi)
+	}
+	evs := grokRead["events"].([]any)
+	ev0 := evs[0].(map[string]any)
+	if ev0["text"] != "Find enterprise plan price." {
+		t.Fatalf("caller body altered: %v", ev0["text"])
+	}
+	evMeta := ev0["meta"].(map[string]any)
+	if evMeta["handoff_id"] != hndID || !strings.Contains(evMeta["callback_instruction"].(string), hndID) {
+		t.Fatalf("meta missing handoff_id or callback_instruction: %v", evMeta)
+	}
+
+	// Grok Bot notifies caller back using ONLY in_reply_to + message (agent_id omitted -> auto-resolved!).
+	code, replyRes, _ := e.do("POST", "/v1/tools/agent_send", grokTok, map[string]any{
+		"in_reply_to": hndID, "message": "Enterprise plan is $49/mo.",
+	})
+	if code != 200 || replyRes["target_agent_id"] != "chatgpt" || replyRes["in_reply_to"] != hndID || replyRes["expect_reply"] != false || replyRes["callback_delivery"] != "agent" {
+		t.Fatalf("grok callback reply failed: %d %v", code, replyRes)
+	}
+	replyBat, _ := replyRes["batch_id"].(string)
+	code, dotRead, _ := e.do("POST", "/v1/tools/batch_read", dotTok, map[string]any{"batch_id": replyBat})
+	if code != 200 {
+		t.Fatalf("dot reply batch_read: %d %v", code, dotRead)
+	}
+	if _, hasCB := dotRead["callback"]; hasCB {
+		t.Fatalf("handoff_reply must NOT inject a callback (prevents infinite loops): %v", dotRead)
+	}
+	replyEv := dotRead["events"].([]any)[0].(map[string]any)
+	if replyEv["kind"] != "handoff_reply" || replyEv["text"] != "Enterprise plan is $49/mo." {
+		t.Fatalf("unexpected handoff_reply event: %v", replyEv)
+	}
+	if rm := replyEv["meta"].(map[string]any); rm["in_reply_to"] != hndID || rm["expect_reply"] != "false" {
+		t.Fatalf("unexpected reply meta: %v", rm)
+	}
+
+	// 2. Local thread -> Cloud agent -> callback via agent_send(in_reply_to) routes straight back to originating local thread!
+	code, thHnd, _ := e.do("POST", "/v1/tools/agent_send", agyTok, map[string]any{
+		"agent_id": "grok", "title": "Audit deck", "message": "Check slide 3", "reply_harness": "antigravity-app", "reply_thread_id": "conv-777",
+	})
+	if code != 200 {
+		t.Fatalf("agy->grok handoff: %d %v", code, thHnd)
+	}
+	thHndID := thHnd["handoff_id"].(string)
+	code, thCb, _ := e.do("POST", "/v1/tools/agent_send", grokTok, map[string]any{
+		"agent_id": "antigravity", "in_reply_to": thHndID, "message": "Slide 3 looks good.",
+	})
+	if code != 200 || thCb["callback_delivery"] != "thread" || thCb["reply_harness"] != "antigravity-app" || thCb["reply_thread_id"] != "conv-777" {
+		t.Fatalf("cloud->local-thread callback failed: %d %v", code, thCb)
+	}
+	threadMu.Lock()
+	if len(threadCalls) != 1 || threadCalls[0].harness != "antigravity-app" || threadCalls[0].threadID != "conv-777" || !strings.Contains(threadCalls[0].message, "Slide 3 looks good.") || !strings.Contains(threadCalls[0].message, thHndID) {
+		t.Fatalf("SendToThread did not receive expected callback: %+v", threadCalls)
+	}
+	threadMu.Unlock()
+
+	// 3. Fire-and-forget (expect_reply=false) omits callback object and instruction.
+	code, ffRes, _ := e.do("POST", "/v1/tools/agent_send", dotTok, map[string]any{
+		"agent_id": "grok", "message": "FYI only", "expect_reply": false,
+	})
+	if code != 200 || ffRes["expect_reply"] != false {
+		t.Fatalf("fire-and-forget handoff: %d %v", code, ffRes)
+	}
+	code, ffRead, _ := e.do("POST", "/v1/tools/batch_read", grokTok, map[string]any{"batch_id": ffRes["batch_id"].(string)})
+	if code != 200 {
+		t.Fatalf("fire-and-forget batch_read: %d %v", code, ffRead)
+	}
+	if _, hasCB := ffRead["callback"]; hasCB {
+		t.Fatalf("expect_reply=false must not include callback: %v", ffRead)
+	}
+
+	// 4. Direct thread_send with reply_harness + reply_thread_id injects callback line.
+	code, _, _ = e.do("POST", "/v1/tools/thread_send", agyTok, map[string]any{
+		"harness": "codex", "thread_id": "t-target", "title": "Fix bug", "message": "Please inspect foo.go",
+		"reply_harness": "antigravity-app", "reply_thread_id": "conv-999",
+	})
+	if code != 200 {
+		t.Fatalf("thread_send with callback: %d", code)
+	}
+	threadMu.Lock()
+	if len(threadCalls) != 2 || !strings.Contains(threadCalls[1].message, "conv-999") || !strings.Contains(threadCalls[1].message, "thread_send") {
+		t.Fatalf("thread_send missing callback note: %+v", threadCalls)
+	}
+	threadMu.Unlock()
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/delty/landline/internal/imapsrc"
 	"github.com/delty/landline/internal/osx"
 	"github.com/delty/landline/internal/store"
+	"github.com/delty/landline/internal/threads"
 	"github.com/delty/landline/internal/wa"
 	"sort"
 )
@@ -59,6 +60,8 @@ type Server struct {
 	// agent has successfully read or acknowledged its batch so synthetic wake notices can be trashed out of All Mail.
 	OnBatchRead func(agentID, batchID string)
 	OnBatchAck  func(agentID, batchID string)
+	// SendToThread overrides threads.Send for direct local-thread routing and callback replies (tests inject a spy).
+	SendToThread func(ctx context.Context, harness, threadID, title, message string) (*threads.SendResult, error)
 	pending       sync.Map // OAuth requests waiting for consent on the Mac
 	unauth        rateWindow
 	agentIDMu     sync.Mutex // serializes OAuth agent ID allocation
