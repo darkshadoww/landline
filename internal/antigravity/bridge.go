@@ -499,7 +499,10 @@ func ServeBridge() error {
 
 	agentapiBin, _ := exec.LookPath("agentapi")
 	if agentapiBin == "" {
-		agentapiBin = filepath.Join(userHome(), ".gemini", "antigravity", "bin", "agentapi")
+		cand := filepath.Join(userHome(), ".gemini", "antigravity", "bin", "agentapi")
+		if _, err := os.Stat(cand); err == nil {
+			agentapiBin = cand
+		}
 	}
 	lsAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 	csrfTok := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
@@ -609,57 +612,101 @@ func ServeBridge() error {
 			writeJSON(w, 400, map[string]any{"ok": false, "error": "invalid_json"})
 			return
 		}
-		body := map[string]any{}
-		if strings.TrimSpace(req.Title) != "" {
-			body["title"] = strings.TrimSpace(req.Title)
-		}
-		if strings.TrimSpace(req.Model) != "" {
-			body["model"] = strings.TrimSpace(req.Model)
-		}
-		pid := strings.TrimSpace(req.ProjectID)
-		if pid == "" {
-			pid = strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
-		}
-		if pid != "" {
-			body["projectId"] = pid
-		}
-		if strings.TrimSpace(req.Prompt) != "" {
-			body["prompt"] = []map[string]any{{"text": strings.TrimSpace(req.Prompt)}}
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		code, rb, err := callLS(ctx, "CreateConversation", body)
-		if err != nil || code >= 300 {
-			msg := string(rb)
-			if err != nil {
-				msg = err.Error()
+		title := strings.TrimSpace(req.Title)
+		prompt := strings.TrimSpace(req.Prompt)
+		pid := strings.TrimSpace(req.ProjectID)
+		cid := ""
+
+		// Prefer `agentapi new-conversation` when available and no explicit projectId is pinned:
+		// it registers a real user-initiated turn (last_user_input_time + step 0 role=user) under
+		// outside-of-project so the thread ALWAYS appears immediately in the Antigravity side panel.
+		if agentapiBin != "" && prompt != "" && pid == "" {
+			args := []string{"new-conversation"}
+			if title != "" {
+				args = append(args, "--title="+title)
 			}
-			writeJSON(w, 502, map[string]any{"ok": false, "error": strings.TrimSpace(msg)})
-			return
+			if m := strings.TrimSpace(req.Model); m != "" {
+				args = append(args, "--model="+m)
+			}
+			args = append(args, prompt)
+			cmd := exec.CommandContext(ctx, agentapiBin, args...)
+			cmd.Stdin = nil
+			// Clear ANTIGRAVITY_PROJECT_ID so global new threads appear in the main sidebar, not hidden inside one workspace.
+			env := make([]string, 0, len(os.Environ()))
+			for _, kv := range os.Environ() {
+				if strings.HasPrefix(kv, "ANTIGRAVITY_PROJECT_ID=") {
+					continue
+				}
+				env = append(env, kv)
+			}
+			cmd.Env = env
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err == nil {
+				if m := regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`).FindString(stdout.String()); isUUID(m) {
+					cid = m
+				}
+			}
 		}
-		var created struct {
-			Conversation struct {
-				ID string `json:"id"`
-			} `json:"conversation"`
+
+		// Fallback (or explicit projectId): CreateConversation RPC + UpdateConversation(archived=false) + send-message --as-user.
+		if cid == "" {
+			body := map[string]any{}
+			if title != "" {
+				body["title"] = title
+			}
+			if strings.TrimSpace(req.Model) != "" {
+				body["model"] = strings.TrimSpace(req.Model)
+			}
+			if pid != "" {
+				body["projectId"] = pid
+			}
+			if prompt != "" && agentapiBin == "" {
+				body["prompt"] = []map[string]any{{"text": prompt}}
+			}
+			code, rb, err := callLS(ctx, "CreateConversation", body)
+			if err != nil || code >= 300 {
+				msg := string(rb)
+				if err != nil {
+					msg = err.Error()
+				}
+				writeJSON(w, 502, map[string]any{"ok": false, "error": strings.TrimSpace(msg)})
+				return
+			}
+			var created struct {
+				Conversation struct {
+					ID string `json:"id"`
+				} `json:"conversation"`
+			}
+			_ = json.Unmarshal(rb, &created)
+			cid = created.Conversation.ID
+			if !isUUID(cid) {
+				writeJSON(w, 502, map[string]any{"ok": false, "error": "CreateConversation returned no conversation id"})
+				return
+			}
+			if prompt != "" && agentapiBin != "" {
+				scmd := exec.CommandContext(ctx, agentapiBin, "send-message", "--as-user", cid, prompt)
+				scmd.Stdin = nil
+				_ = scmd.Run()
+			}
 		}
-		_ = json.Unmarshal(rb, &created)
-		cid := created.Conversation.ID
-		if !isUUID(cid) {
-			writeJSON(w, 502, map[string]any{"ok": false, "error": "CreateConversation returned no conversation id"})
-			return
+
+		// Always ensure newly created conversations are unarchived and titled in the Antigravity side panel.
+		if lsAddr != "" && csrfTok != "" {
+			ann := map[string]any{"archived": false}
+			if req.Pinned {
+				ann["pinned"] = true
+			}
+			if title != "" {
+				ann["title"] = title
+			}
+			_, _, _ = callLS(ctx, "UpdateConversation", map[string]any{
+				"conversationId": cid,
+				"annotations":    ann,
+			})
 		}
-		// Always ensure newly created conversations are unarchived and visible in the Antigravity sidebar.
-		ann := map[string]any{"archived": false}
-		if req.Pinned {
-			ann["pinned"] = true
-		}
-		if strings.TrimSpace(req.Title) != "" {
-			ann["title"] = strings.TrimSpace(req.Title)
-		}
-		_, _, _ = callLS(ctx, "UpdateConversation", map[string]any{
-			"conversationId": cid,
-			"annotations":    ann,
-		})
 		writeJSON(w, 200, map[string]any{"ok": true, "conversationId": cid})
 	})
 
@@ -756,6 +803,10 @@ func ServeBridge() error {
 				"conversationId": req.ConversationID,
 				"annotations":    ann,
 			})
+		}
+		if agentapiBin == "" {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "agentapi binary not found"})
+			return
 		}
 		args := []string{"send-message"}
 		if req.AsUser {
