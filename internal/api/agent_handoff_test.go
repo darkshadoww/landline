@@ -339,7 +339,7 @@ func TestSkillEndpointEmbedsLiveRulesOnlyWhenLocalOrAuthenticated(t *testing.T) 
 	// 3. All cloud setup and schedule prompts remain thin shims: point to /skill.md + rules_read
 	// and never duplicate Mode, triage, or routing rules.
 	for name, p := range map[string]string{
-		"dots_setup": DotsSetupPrompt("https://example.ts.net", "u@example.com", "u@example.com", true),
+		"dots_setup": DotsSetupPrompt("https://example.ts.net", "u@example.com", "u@example.com", true, false),
 		"dots_mcp":   DotsPrompt("https://example.ts.net"),
 		"muse":       MusePrompt("https://example.ts.net", false, "u@example.com", "mfmail@muse.ai"),
 		"grokbot":    GrokBotPrompt("https://example.ts.net", false),
@@ -631,5 +631,20 @@ func TestAgentSendCallbackRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(mustJSON(listRes), `"email_label"`) {
 		t.Fatalf("email_label must be exposed to events:read agents (routed child threads): %s", mustJSON(listRes))
+	}
+}
+
+func TestDotsSetupPromptSaysWhereTheWakeNoticeLands(t *testing.T) {
+	archived := DotsSetupPrompt("https://example.ts.net", "u@example.com", "u@example.com", true, false)
+	inbox := DotsSetupPrompt("https://example.ts.net", "u@example.com", "u@example.com", true, true)
+	if !strings.Contains(archived, "archived and read") || strings.Contains(archived, "unread in the Inbox") {
+		t.Fatalf("archived prompt does not say the notice is archived:\n%s", archived)
+	}
+	if !strings.Contains(inbox, "unread in the Inbox") || strings.Contains(inbox, "**archived and read**") {
+		t.Fatalf("inbox prompt does not say the notice lands unread in the Inbox:\n%s", inbox)
+	}
+	// Two accounts: a real email always lands in the Inbox; the option changes nothing.
+	if DotsSetupPrompt("https://example.ts.net", "a@example.com", "b@example.com", true, true) != DotsSetupPrompt("https://example.ts.net", "a@example.com", "b@example.com", true, false) {
+		t.Fatal("wake_inbox changed the two-account prompt")
 	}
 }

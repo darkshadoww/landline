@@ -583,6 +583,13 @@ func (s *Server) runGmailSetup(ctx context.Context, j *gmailJob, opts gmailapi.P
 	project := opts
 	project.ProjectOnly, project.OnStep = true, live
 	cfg, steps := gmailapi.Provision(project)
+	if prev := s.S.Get(gmailProjectKey); cfg.Project != "" && prev != "" && cfg.Project != prev {
+		// A new project (the old one belongs to another Google account): any OAuth client in hand was made in the
+		// old project, as the new one did not exist before this run, so the user makes one in the new project.
+		// Mailboxes set up before keep their own client.
+		clientID, secret = "", ""
+		s.S.Set(gmailClientKey, "")
+	}
 	if cfg.Project != "" { // kept at once: a setup that stops later must not create a second project on the next try
 		s.S.Set(gmailProjectKey, cfg.Project)
 	}

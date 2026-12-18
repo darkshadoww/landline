@@ -514,7 +514,7 @@ func (s *Source) sync(ctx context.Context, st *mailboxState) error {
 				delete(st.msgFails, id)
 			}
 			if isLandlineWakeMessage(m) {
-				if hasLabel(m.LabelIDs, "INBOX") && s.Cfg.Archive {
+				if shouldArchiveWake(m, s.Cfg) {
 					if err := ArchiveWake(ctx, s.Cfg, s.Sec, id); err != nil {
 						s.log("warn", "landline wake email could not be auto-archived", map[string]any{"gmail_id": id, "error": err.Error()})
 					}

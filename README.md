@@ -95,7 +95,7 @@ Your AI apps can write code, plan trips, and research anything — but they cann
 
 | Agent / App | Status | Connection | Real-Time Wake | Cross-Agent Handoffs (`agent_send`) | Notes |
 | --- | --- | --- | :---: | :---: | --- |
-| **ChatGPT (OpenAI Dots)** | ✅ Supported | OAuth MCP | ✅ (~20s, zero Gmail clutter) | ✅ Send & receive | Single-account Gmail doorbell inserted archived and auto-trashed after `batch_read` |
+| **ChatGPT (OpenAI Dots)** | ✅ Supported | OAuth MCP | ✅ (~20s, zero Gmail clutter) | ✅ Send & receive | Single-account Gmail doorbell inserted archived and auto-trashed after `batch_read`. If your Dot's Gmail trigger never fires on archived mail, set `wake_inbox` (`POST /v1/agents {"kind":"dots","wake_inbox":"true"}`) so the doorbell lands unread in the Inbox instead; it is still trashed after `batch_read` |
 | **xAI Grok Bot** | ✅ Supported | MCP + Bearer token | ✅ Signed webhook | ✅ Send & receive | Verified live end to end |
 | **Muse** | ✅ Supported | MCP / REST + Bearer token | ✅ Metadata-only email wake | ✅ Send & receive | Verified live end to end |
 | **Claude.ai (Web & Cloud Routines)** | ✅ Supported | OAuth MCP | ✅ Routine `/fire` (30/hr) | ✅ Send & receive | — |

@@ -34,6 +34,12 @@ type WakeMessage struct {
 // WakeFromAddress returns a non-owner sender address on the mailbox's domain for single-account archived wakes
 // (for example, "alice@example.com" -> "landline-wake@example.com"). Using a distinct local-part prevents Gmail
 // from auto-tagging inserted wake messages with SENT (which Gmail event triggers such as ChatGPT Dots skip).
+// WakeInbox reports whether an agent wants its single-account wake notices in the Inbox, unread.
+func WakeInbox(agent store.Agent) bool {
+	v := strings.ToLower(strings.TrimSpace(agent.Config["wake_inbox"]))
+	return v == "1" || v == "true" || v == "on"
+}
+
 func WakeFromAddress(email string) string {
 	email = strings.TrimSpace(email)
 	local, domain, ok := strings.Cut(email, "@")
@@ -166,12 +172,13 @@ func (a *Adapter) Deliver(agent store.Agent, batch store.Batch, events []store.E
 		"X-Landline-Event-Kinds": strings.Join(parts, ", "),
 	}
 	if strings.EqualFold(cfg.Email, to) {
-		// Single-account mode (ChatGPT Dots): insert directly into the user's mailbox with no INBOX,
-		// UNREAD, or SENT labels so Gmail triggers fire without needing a second email or cluttering Inbox/Sent.
+		// Single-account mode (ChatGPT Dots): insert directly into the user's mailbox, archived and read
+		// unless the agent asks for the Inbox (wake_inbox), never with SENT.
 		fromHeader := fmt.Sprintf("Landline <%s>", WakeFromAddress(cfg.Email))
-		msgID, err := gmailapi.InsertWake(ctx, cfg, a.Secrets, fromHeader, to, subject, body, headers)
+		inbox := WakeInbox(agent)
+		msgID, err := gmailapi.InsertWake(ctx, cfg, a.Secrets, fromHeader, to, subject, body, headers, inbox)
 		if err != nil {
-			return fmt.Errorf("archived wake insert in %s failed: %w", to, err)
+			return fmt.Errorf("wake insert in %s failed: %w", to, err)
 		}
 		a.mu.Lock()
 		a.recordWakeLocked(WakeMessage{

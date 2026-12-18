@@ -128,6 +128,15 @@ func Provision(o ProvisionOptions) (cfg Config, steps []Step) {
 
 	// 2. The project.
 	project := strings.TrimSpace(o.Project)
+	if o.OwnProject && !o.CreateProject && project != "" && !o.MailboxOnly {
+		// Landline's own project from an earlier setup. When gcloud is now signed in to another Google account
+		// (found live: a Workspace account made it, then the user signed in with a personal one to get past the
+		// organization's policy), that account cannot open it and every later step fails. Make a new one.
+		if _, errOut, err := gcloud("projects", "describe", project, "--format=value(projectId)"); err != nil && noProjectAccess(errOut) {
+			add(Step{OK: true, Name: "project " + project, Detail: "the signed-in account cannot open it (it was made with another Google account): Landline makes a new project"})
+			project, o.CreateProject = "", true
+		}
+	}
 	if o.CreateProject {
 		var ok bool
 		if project, ok = createProject(project, add, failed); !ok {
@@ -349,14 +358,62 @@ func allowPolicyMember(project, member string, add func(Step) bool) bool {
 			break
 		}
 		if try >= 8 || !strings.Contains(strings.ToLower(errOut), "has not been used") {
+			if f := policyAdminFix(project, org, errOut); f != "" {
+				fix = f
+			}
 			return bad("could not set the member policy", errOut, err)
 		}
 		time.Sleep(provisionWait)
 	}
 	if _, errOut, err = gcloud("org-policies", "reset", "iam.allowedPolicyMemberDomains", "--project", project, "--billing-project", project); err != nil {
+		if f := policyAdminFix(project, org, errOut); f != "" {
+			fix = f
+		}
 		return bad("could not reset the domain policy for this project", errOut, err)
 	}
 	return add(Step{OK: true, Name: name, Detail: "done: the project allows the organization's members and " + fmt.Sprint(len(seen)) + " named member(s); Google applies it in about a minute"})
+}
+
+// orgIAMAdminRoles are the predefined roles that can change the organization's IAM policy, and so can grant
+// the Organization Policy Administrator role. (Found live: a Workspace admin with Organization Administrator,
+// who still could not set an organization policy.)
+var orgIAMAdminRoles = []string{"roles/resourcemanager.organizationAdmin", "roles/iam.securityAdmin"}
+
+// policyAdminFix is the exact fix when an org-policies command failed because the signed-in account lacks the
+// orgpolicy.policies permissions, or "" for any other failure. Only an organization-level grant of
+// roles/orgpolicy.policyAdmin gives them: being Owner of the project, or even Organization Administrator, does not.
+// When the account itself can change the organization's IAM policy, the fix is the one command it can run;
+// otherwise it is the same command for an administrator. Landline never grants an organization role by itself.
+func policyAdminFix(project, org, errOut string) string {
+	low := strings.ToLower(errOut)
+	if !strings.Contains(low, "orgpolicy.policies.") {
+		return ""
+	}
+	acct, _, err := gcloud("auth", "list", "--filter=status:ACTIVE", "--format=value(account)")
+	if f := strings.Fields(acct); err == nil && len(f) > 0 {
+		acct = f[0]
+	} else {
+		acct = "<your-account>"
+	}
+	conf, login := "", GcloudLogin
+	if name := gcloudConfigName(); name != "" && os.Getenv("LANDLINE_GCLOUD") == "" {
+		conf = " --configuration " + name                   // the user's default configuration may have no account (found live)
+		login = "gcloud auth login --configuration " + name // the configuration exists already: creating it again fails
+	}
+	grant := "gcloud organizations add-iam-policy-binding " + org + " --member=user:" + acct + " --role=roles/orgpolicy.policyAdmin" + conf
+	again := "   Then wait a minute and start the setup again; it continues with project " + project + "."
+	other := " Or use a project outside the organization: sign in to Google Cloud with a personal Google account (" + login + ") and set up with a new project."
+	roles, _, err := gcloud("organizations", "get-iam-policy", org, "--flatten=bindings", "--filter=bindings.members:user:"+acct, "--format=value(bindings.role)", "--project", project)
+	if err == nil {
+		for _, r := range strings.Fields(roles) {
+			for _, admin := range orgIAMAdminRoles {
+				if r == admin {
+					return acct + " is an administrator of organization " + org + " but lacks the Organization Policy Administrator role, which only an organization-level grant gives. Give it to yourself: " + grant + again + other
+				}
+			}
+		}
+	}
+	return "The Organization Policy Administrator role is missing for " + acct + " (only an organization-level grant gives it). Ask an organization administrator to run: " + grant + again + other
 }
 
 func firstErr(errs ...error) error {
@@ -418,6 +475,14 @@ func removeSuperseded(project, mode, sub string, add func(Step) bool) {
 	default:
 		add(Step{OK: true, Name: "old " + mode + " subscription " + sub, Detail: "not removed (" + lastLine(errOut, err) + "). Delete it by hand: gcloud pubsub subscriptions delete " + sub + " --project " + project})
 	}
+}
+
+// noProjectAccess is true when gcloud says the signed-in account cannot open the project, or that it does not
+// exist. gcloud gives one message for both. Any other error (no network, an expired sign-in) is false.
+func noProjectAccess(stderr string) bool {
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "does not have permission to access projects instance") ||
+		strings.Contains(low, "permission_denied") || strings.Contains(stderr, "NOT_FOUND")
 }
 
 func subNotFound(stderr string) bool {

@@ -175,3 +175,11 @@ func TestDeliverSingleAccountInsertsAndAutoTrashesAfterRead(t *testing.T) {
 		t.Fatalf("expected msg-inserted-1 trashed after batch_read, got %v", trashedIDs)
 	}
 }
+
+func TestWakeInboxReadsTheAgentSetting(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "false": false, "0": false, "true": true, "1": true, "on": true, " TRUE ": true} {
+		if got := WakeInbox(store.Agent{Config: map[string]string{"wake_inbox": v}}); got != want {
+			t.Errorf("wake_inbox=%q: got %v, want %v", v, got, want)
+		}
+	}
+}

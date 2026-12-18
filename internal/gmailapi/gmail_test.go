@@ -1429,7 +1429,7 @@ func gcloudCalls(t *testing.T, logFile string) []string {
 		if strings.Contains(l, "config set") || strings.Contains(l, "auth login") || strings.Contains(l, "auth application-default") {
 			t.Errorf("Landline ran a command that changes the user's gcloud setup: gcloud %s", l)
 		}
-		if !strings.HasPrefix(l, "auth list") && !strings.HasPrefix(l, "projects ") && !strings.Contains(l, " --project ") {
+		if !strings.HasPrefix(l, "auth list") && !strings.HasPrefix(l, "projects ") && !strings.Contains(l, " --project ") && !strings.Contains(l, " --billing-project ") {
 			t.Errorf("no --project in: gcloud %s", l)
 		}
 	}
@@ -1588,6 +1588,41 @@ func TestProvisionCreatesAProjectAndRetriesATakenID(t *testing.T) {
 	fakeGcloud(t, "")
 	if _, steps = Provision(ProvisionOptions{Email: "me@example.com"}); allOK(steps) || !strings.Contains(steps[len(steps)-1].Fix, "--create-project") {
 		t.Fatalf("steps:\n%s", stepsText(steps))
+	}
+}
+
+func TestProvisionMakesANewProjectWhenTheSavedOneBelongsToAnotherAccount(t *testing.T) {
+	// Found live: a Workspace account made landline-old, the organization's policy blocked Gmail, and the user
+	// signed gcloud in with a personal account. That account cannot open landline-old.
+	logFile := fakeGcloud(t, `  "projects describe landline-old "*) echo "ERROR: (gcloud.projects.describe) [me@gmail.com] does not have permission to access projects instance [landline-old] (or it may not exist): The caller does not have permission." >&2; exit 1;;`)
+	cfg, steps := Provision(ProvisionOptions{Email: "me@gmail.com", Project: "landline-old", OwnProject: true})
+	if !allOK(steps) || cfg.Project == "landline-old" || !strings.HasPrefix(cfg.Project, "landline-") {
+		t.Fatalf("project = %q, steps:\n%s", cfg.Project, stepsText(steps))
+	}
+	calls := gcloudCalls(t, logFile)
+	if !has(calls, "projects create "+cfg.Project+" --name=Landline") || has(calls, "--project landline-old") {
+		t.Fatalf("calls:\n  %s", strings.Join(calls, "\n  "))
+	}
+
+	// The saved project opens: it is used, and nothing is created.
+	logFile = fakeGcloud(t, "")
+	cfg, steps = Provision(ProvisionOptions{Email: "me@gmail.com", Project: "landline-old", OwnProject: true})
+	if !allOK(steps) || cfg.Project != "landline-old" || has(gcloudCalls(t, logFile), "projects create") {
+		t.Fatalf("project = %q, steps:\n%s", cfg.Project, stepsText(steps))
+	}
+
+	// Another error (no network) is not taken for "another account": no project is made.
+	logFile = fakeGcloud(t, `  "projects describe landline-old "*) echo "ERROR: (gcloud.projects.describe) There was a problem connecting: Network is unreachable" >&2; exit 1;;`)
+	_, _ = Provision(ProvisionOptions{Email: "me@gmail.com", Project: "landline-old", OwnProject: true})
+	if has(gcloudCalls(t, logFile), "projects create") {
+		t.Fatal("a network error made a new project")
+	}
+
+	// A project the user named is never replaced.
+	logFile = fakeGcloud(t, `  "projects describe theirs "*) echo "ERROR: (gcloud.projects.describe) [me@gmail.com] does not have permission to access projects instance [theirs] (or it may not exist)" >&2; exit 1;;`)
+	cfg, _ = Provision(ProvisionOptions{Email: "me@gmail.com", Project: "theirs"})
+	if cfg.Project != "theirs" || has(gcloudCalls(t, logFile), "projects create") {
+		t.Fatalf("project = %q", cfg.Project)
 	}
 }
 
@@ -1967,5 +2002,50 @@ func TestConcurrentTokenRefreshSerializedAndPoisonMessageIsolated(t *testing.T) 
 	}
 	if r.pub.ids() != "good" {
 		t.Errorf("published = %q, want good", r.pub.ids())
+	}
+}
+
+// Found live: a Workspace Organization Administrator who is Owner of the Landline project still cannot set an
+// organization policy. The failed step must give the one command that fixes it, and never run it.
+func TestProvisionOrgPolicyDeniedGivesTheGrantCommand(t *testing.T) {
+	old := provisionWait
+	provisionWait = time.Millisecond
+	t.Cleanup(func() { provisionWait = old })
+	common := `  *"topics add-iam-policy-binding"*) echo "ERROR: (gcloud.pubsub.topics.add-iam-policy-binding) FAILED_PRECONDITION: One or more users named in the policy do not belong to a permitted customer,  perhaps due to an organization policy." >&2; exit 1;;
+  "projects describe"*"parent.type"*) echo "organization	123456789012"; exit 0;;
+  "org-policies describe"*) echo "ERROR: (gcloud.org-policies.describe) NOT_FOUND: A Policy of constraint constraints/iam.managed.allowedPolicyMembers does not exist." >&2; exit 1;;
+  "org-policies set-policy"*) echo "ERROR: (gcloud.org-policies.set-policy) [owner@example.com] does not have permission to access projects instance [p1] (or it may not exist): Permission 'orgpolicy.policies.create' denied on resource '//cloudresourcemanager.googleapis.com/projects/p1' (or it may not exist)." >&2; exit 1;;
+`
+	grant := "gcloud organizations add-iam-policy-binding 123456789012 --member=user:owner@example.com --role=roles/orgpolicy.policyAdmin"
+	for _, c := range []struct {
+		name, roles, want string
+	}{
+		{"org admin", "roles/resourcemanager.organizationAdmin\nroles/billing.admin", "Give it to yourself: " + grant},
+		{"no admin role", "", "Ask an organization administrator to run: " + grant},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logFile := fakeGcloud(t, common+`  "organizations get-iam-policy"*) printf '`+strings.ReplaceAll(c.roles, "\n", `\n`)+`\n'; exit 0;;
+`)
+			cfg, steps := Provision(ProvisionOptions{Email: "me@example.com", Project: "p1", OwnProject: true})
+			st := stepNamed(steps, "organization policy, this project only")
+			if st == nil || st.OK || !strings.Contains(st.Fix, c.want) || !strings.Contains(st.Fix, "continues with project p1") || !strings.Contains(st.Fix, "personal Google account") {
+				t.Fatalf("steps:\n%s", stepsText(steps))
+			}
+			calls := gcloudCalls(t, logFile)
+			if has(calls, "organizations add-iam-policy-binding") {
+				t.Error("Landline granted an organization role by itself")
+			}
+			if has(calls, "org-policies reset") || has(calls, "subscriptions create") || cfg.Subscription != "" {
+				t.Errorf("setup went on after the denied policy:\n  %s", strings.Join(calls, "\n  "))
+			}
+		})
+	}
+
+	// Another org-policies failure (the API is still off) keeps the general fix.
+	fakeGcloud(t, `  "org-policies set-policy"*) echo "ERROR: (gcloud.org-policies.set-policy) PERMISSION_DENIED: Organization Policy API has not been used in project p1 before or it is disabled." >&2; exit 1;;
+`+common)
+	_, steps := Provision(ProvisionOptions{Email: "me@example.com", Project: "p1", OwnProject: true})
+	if st := stepNamed(steps, "organization policy, this project only"); st == nil || st.OK || strings.Contains(st.Fix, "add-iam-policy-binding") {
+		t.Fatalf("steps:\n%s", stepsText(steps))
 	}
 }

@@ -1119,10 +1119,16 @@ func SendWithHeaders(ctx context.Context, cfg Config, sec Secrets, to, subject, 
 	return sent.ID, nil
 }
 
-// InsertWake inserts a metadata-only wake message directly into the mailbox via Gmail messages.insert
-// with no INBOX, UNREAD, or SENT labels. Because it carries no SENT label, single-account Gmail event
-// triggers (such as ChatGPT Dots) fire reliably without needing a second email account or cluttering Inbox/Sent.
-func InsertWake(ctx context.Context, cfg Config, sec Secrets, fromHeader, to, subject, text string, extraHeaders map[string]string) (string, error) {
+// WakeInboxHeader marks a wake notice that Landline put in the Inbox on purpose (see InsertWake). The Gmail
+// source leaves such a notice where it is instead of archiving it.
+const WakeInboxHeader = "X-Landline-Wake-Inbox"
+
+// InsertWake inserts a metadata-only wake message directly into the mailbox via Gmail messages.insert.
+// By default it carries no INBOX, UNREAD, or SENT labels, so it never clutters Inbox or Sent. With inbox
+// it carries INBOX and UNREAD: some Gmail event triggers (found live with ChatGPT Dots) never fire on mail
+// that is archived and read when it arrives, and do fire on the same notice in the Inbox.
+// Either way Landline trashes the notice after batch_read.
+func InsertWake(ctx context.Context, cfg Config, sec Secrets, fromHeader, to, subject, text string, extraHeaders map[string]string, inbox bool) (string, error) {
 	if cfg.Mode == "imap" || !cfg.Archive {
 		return "", fmt.Errorf("%w (%s): reconnect Gmail with modify/archive permission for single-account archived wakes", ErrArchiveOff, cfg.Email)
 	}
@@ -1137,6 +1143,11 @@ func InsertWake(ctx context.Context, cfg Config, sec Secrets, fromHeader, to, su
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nDate: %s\r\n", fromHeader, to, time.Now().UTC().Format(time.RFC1123Z))
+	labels := []string{}
+	if inbox {
+		labels = []string{"INBOX", "UNREAD"}
+		fmt.Fprintf(&b, "%s: 1\r\n", WakeInboxHeader)
+	}
 	if len(extraHeaders) > 0 {
 		keys := make([]string, 0, len(extraHeaders))
 		for k := range extraHeaders {
@@ -1161,7 +1172,7 @@ func InsertWake(ctx context.Context, cfg Config, sec Secrets, fromHeader, to, su
 	b.WriteString(enc + "\r\n")
 	body := map[string]any{
 		"raw":      base64.URLEncoding.EncodeToString([]byte(b.String())),
-		"labelIds": []string{},
+		"labelIds": labels,
 	}
 	var inserted struct{ ID string }
 	if err := do(ctx, cfg, sec, "POST", GmailBase+"/messages", body, &inserted, apiTimeout); err != nil {
@@ -1172,6 +1183,12 @@ func InsertWake(ctx context.Context, cfg Config, sec Secrets, fromHeader, to, su
 
 // isLandlineWakeMessage reports whether m is a Landline-generated metadata-only wake email (for Muse, Dots,
 // etc.), which Landline must ignore on ingest so self-sent wakes never trigger a feedback loop.
+// shouldArchiveWake says whether the Gmail source moves a Landline wake notice out of the Inbox. A notice that
+// Landline put in the Inbox on purpose (WakeInboxHeader) stays there until Landline trashes it after batch_read.
+func shouldArchiveWake(m *message, cfg Config) bool {
+	return cfg.Archive && hasLabel(m.LabelIDs, "INBOX") && strings.TrimSpace(m.Payload.header(WakeInboxHeader)) != "1"
+}
+
 func isLandlineWakeMessage(m *message) bool {
 	if m == nil {
 		return false
