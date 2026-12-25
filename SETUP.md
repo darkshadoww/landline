@@ -259,6 +259,9 @@ Inspect `/v1/permissions`, `/v1/status`, `/v1/gmail`, `/v1/gate`, and `/v1/ingre
      - `Full Disk Access`: Drag `Landline.app` from Finder into the open System Settings window and toggle it On.
      - `Contacts`: Click **Allow** on the macOS prompt.
      - `Gmail`: In the open Landline window -> **Sources** -> click **Set up Gmail API** and sign in (or give IMAP email + app password).
+       - **Publish the OAuth app, or the sign-in dies in 7 days.** A Gmail API sign-in through an **External** OAuth app that is still in **Testing** is revoked by Google after 7 days (the Email card then shows `Token has been expired or revoked`). Do the steps in [Gmail API: make the sign-in last](#gmail-api-make-the-sign-in-last) during setup, not after it breaks. A Workspace mailbox in a project inside its own organization can use **Internal** instead and skips this.
+       - **One project and client can serve several mailboxes**, including a Workspace mailbox whose organization blocks the Pub/Sub grant (`iam.allowedPolicyMemberDomains`): make the project with the personal Google account and add the other mailbox under **Audience -> Test users** while the app is still in Testing (otherwise Google answers `Error 403: access_denied`).
+       - Open the sign-in link exactly as `GET /v1/gmail/setup?job_id=...` returns it in `authorize_url`. It already carries `login_hint`; adding a second one makes Google answer `Error 400: invalid_request`. To open it in a particular Chrome profile: `open -na "Google Chrome" --args --profile-directory="<Default|Profile N>" "<authorize_url>"` (the profile for an address is in `~/Library/Application Support/Google/Chrome/Local State` -> `profile.info_cache`).
    - **Recommended (for the full Landline experience):**
      - `Decision-model routing & email auto-archive`: Paste or point to a **Jev** or **Gemini Decisions** API key (if not already auto-enabled from `~/.env`) so Landline screens noise before waking your main agent and auto-archives junk mail without deleting anything.
      - `iPhone Voice companion app`: Install the Landline iPhone app via [TestFlight](https://testflight.apple.com/join/DXfap1Ku) (or Xcode from the **iPhone** tab) and scan the QR code — lets you speak, type, or share photos/links/files from anywhere even while locked (Action Button / Lock Screen Quick Record & Quick Type / Siri / Share Sheet) and auto-routes them into your main inbox agent or active project threads with self-learning transcription.
@@ -270,6 +273,29 @@ Inspect `/v1/permissions`, `/v1/status`, `/v1/gmail`, `/v1/gate`, and `/v1/ingre
      - `Autonomy Mode`: Defaults to **`Act automatically`** (`act`); say if you prefer `Assist` or `Notify only`.
 
 Tell the user: **"Do whichever items you want in any order, then reply `done` (plus any optional preferences)."**
+
+### Gmail API: make the sign-in last
+
+**Publish app** on the Audience page stays greyed out until the **Branding** page has an application home page URL, a privacy policy URL, and an **authorized domain that the project owner has verified**. A personal install has none of these, so make them:
+
+1. **Two static pages on a domain the user owns.** A GitHub Pages user site works: a public repo `<github-user>/<github-user>.github.io` with an `index.html` (what the app is, used only by its owner) and a `privacy.html` (data stays on the owner's Mac, is not shared or sold, and follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) including Limited Use). `github.io` is a public suffix, so `<github-user>.github.io` is its own domain. Ask before creating a public repo.
+2. **Verify the domain as the Google account that owns the project** (not another signed-in account: check with `curl "https://oauth2.googleapis.com/tokeninfo?access_token=$(gcloud auth application-default print-access-token)"`):
+   ```bash
+   gcloud services enable siteverification.googleapis.com --project <project>
+   gcloud auth application-default login --scopes=https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/cloud-platform,openid,https://www.googleapis.com/auth/userinfo.email
+   T=$(gcloud auth application-default print-access-token)
+   # 1. get the file name, 2. publish it at the site root containing "google-site-verification: <file>", 3. verify
+   curl -sS -X POST -H "Authorization: Bearer $T" -H "x-goog-user-project: <project>" -H 'Content-Type: application/json' \
+     -d '{"site":{"type":"SITE","identifier":"https://<github-user>.github.io/"},"verificationMethod":"FILE"}' \
+     https://www.googleapis.com/siteVerification/v1/token
+   curl -sS -X POST -H "Authorization: Bearer $T" -H "x-goog-user-project: <project>" -H 'Content-Type: application/json' \
+     -d '{"site":{"type":"SITE","identifier":"https://<github-user>.github.io/"}}' \
+     "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=FILE"
+   gcloud auth application-default revoke --quiet   # not needed after this
+   ```
+   (Or verify it by hand in [Search Console](https://search.google.com/search-console) as a URL-prefix property.)
+3. **The user clicks** (no API exists for these): on `https://console.cloud.google.com/auth/branding?project=<project>` fill **Application home page** `https://<github-user>.github.io/`, **Privacy policy** `https://<github-user>.github.io/privacy.html`, **Authorized domains** `<github-user>.github.io`, then **Save**. On `https://console.cloud.google.com/auth/audience?project=<project>` click **Publish app -> Confirm**. "Needs verification" can be ignored for a personal app; sign-ins show the unverified-app warning (**Advanced -> Go to Landline**) but no longer expire.
+4. **Sign every mailbox in again** (sign-ins made while in Testing still expire): `POST /v1/gmail/setup` with `{"email":"<email>","project":"<project>","client_json":"<file contents>"}` (add `"push":true` for push mode), open its `authorize_url`, and wait for the job to reach `done`. The step `OAuth app: published: Google set no end for this sign-in` confirms it; `GET /v1/gmail` then shows no Testing warning.
 
 ---
 
@@ -335,6 +361,7 @@ Use this section whenever the user wants to adjust rules, filters, permissions, 
 - **Per-agent Read / Send permissions:**
   - Read: `GET /v1/agents/<id>/permissions`
   - Update: `POST /v1/agents/<id>/permissions` with `{"sources":{"messages":{"read":true,"send":false},"whatsapp":{"read":true,"send":false},"email":{"notify":true,"read":true,"send":false},"contacts":{"read":true,"write":false},"calls":{"read":true}}}`
+- **Let an agent send (two switches):** the per-source `send` permissions above **and** the agent's own send policy, `landline agents send <id> allow` (`POST /v1/agents/<id>` with `{"send":"allow"}`). With only the first, sends still fail with "sending is off for this agent".
 - **Toggle Auto-archive per mailbox:** `POST /v1/gate` with `{"caps_only":"true","archive_personal":"true"|"false","archive_work":"true"|"false"}`
 - **Change Noise-filter spend cap or threshold:** `POST /v1/gate` with `{"caps_only":"true","daily_usd":"5","monthly_usd":"50","wake_at":"0.3"}`
 - **Pause / resume Noise filter:** `POST /v1/gate` with `{"enabled":"false"}`
