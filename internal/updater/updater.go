@@ -732,11 +732,11 @@ func scheduleRelaunch(targetApp string) {
 		// Running inside launchd (KeepAlive=true): flushing HTTP response then exiting cleanly lets launchd
 		// spawn the newly swapped binary with a fresh PID and macOS TCC identity, without killing our own helper.
 		time.AfterFunc(800*time.Millisecond, func() {
-			hadApp := exec.Command("pgrep", "-x", "Landline").Run() == nil
+			hadApp := exec.Command("pgrep", "-x", "LandlineApp").Run() == nil || exec.Command("pgrep", "-x", "Landline").Run() == nil
 			if hadApp {
 				_ = exec.Command("osascript", "-e", `tell application "Landline" to quit`).Run()
 				time.Sleep(400 * time.Millisecond)
-				_ = exec.Command("open", "-g", "-a", targetApp).Start()
+				_ = exec.Command("open", "-g", "-a", targetApp, "--args", "--background").Start()
 			}
 			os.Exit(0)
 		})
@@ -746,7 +746,7 @@ func scheduleRelaunch(targetApp string) {
 	// (never `pkill -f`, which matches its own sh -c command line) so it terminates this process cleanly,
 	// waits for it to release port 47600, then starts the updated binary via launchd or `open -a`.
 	script := fmt.Sprintf(
-		`sleep 0.9; osascript -e 'tell application "Landline" to quit' >/dev/null 2>&1 || true; kill -TERM %d >/dev/null 2>&1 || true; i=0; while [ $i -lt 25 ] && kill -0 %d >/dev/null 2>&1; do sleep 0.2; i=$((i+1)); done; kill -KILL %d >/dev/null 2>&1 || true; if [ -f "$HOME/Library/LaunchAgents/%s.plist" ]; then launchctl bootstrap "gui/%s" "$HOME/Library/LaunchAgents/%s.plist" >/dev/null 2>&1 || launchctl kickstart -k "gui/%s/%s" >/dev/null 2>&1 || true; fi; sleep 0.4; open -a %q >/dev/null 2>&1 || true`,
+		`sleep 0.9; osascript -e 'tell application "Landline" to quit' >/dev/null 2>&1 || true; kill -TERM %d >/dev/null 2>&1 || true; i=0; while [ $i -lt 25 ] && kill -0 %d >/dev/null 2>&1; do sleep 0.2; i=$((i+1)); done; kill -KILL %d >/dev/null 2>&1 || true; if [ -f "$HOME/Library/LaunchAgents/%s.plist" ]; then launchctl bootstrap "gui/%s" "$HOME/Library/LaunchAgents/%s.plist" >/dev/null 2>&1 || launchctl kickstart -k "gui/%s/%s" >/dev/null 2>&1 || true; fi; sleep 0.4; open -g -a %q --args --background >/dev/null 2>&1 || true`,
 		pid, pid, pid, label, uid, label, uid, label, targetApp,
 	)
 	cmd := exec.Command("/bin/sh", "-c", script)

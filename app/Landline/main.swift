@@ -835,11 +835,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.poll() }
         poll()
         let firstRun = !FileManager.default.fileExists(atPath: home + "/landline.db")
+        let background = ProcessInfo.processInfo.arguments.contains("--background")
+            || ProcessInfo.processInfo.environment["LANDLINE_BACKGROUND"] == "1"
         if ProcessInfo.processInfo.environment["LANDLINE_SHOW_PERMISSIONS"] == "1" {
             openPermissions()
         } else if firstRun && !isTestEnv && !PermissionsController.hasFullDiskAccess() {
             openPermissions()
-        } else if firstRun {
+        } else if !background {
             open()
         }
         if isTestEnv, let snapDir = ProcessInfo.processInfo.environment["LANDLINE_SNAPSHOT_DIR"], !snapDir.isEmpty {
@@ -847,6 +849,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self?.captureTestSnapshots(to: snapDir)
             }
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        open()
+        return true
     }
 
     private func captureTestSnapshots(to dir: String) {
