@@ -329,6 +329,58 @@ struct ThreadCandidate: Codable, Identifiable, Hashable {
     }
 }
 
+struct ThreadTurn: Codable, Hashable, Identifiable {
+    var role: String
+    var at: String?
+    var text: String
+
+    var id: String { "\(role)-\(at ?? "")-\(text.prefix(32))" }
+    var date: Date? { LLDate.parse(at) }
+    var isUser: Bool { role.lowercased() == "user" }
+}
+
+struct ThreadDetail: Decodable, Hashable {
+    var harness: String
+    var threadId: String
+    var title: String?
+    var workspace: String?
+    var status: String?
+    var lastMessageAt: String?
+    var totalTurns: Int?
+    var warning: String?
+    var turns: [ThreadTurn]
+
+    enum CodingKeys: String, CodingKey {
+        case harness, threadId = "id", title, workspace, status, lastMessageAt, totalTurns, warning, turns
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        harness = (try? c.decodeIfPresent(String.self, forKey: .harness)) ?? ""
+        threadId = (try? c.decodeIfPresent(String.self, forKey: .threadId)) ?? ""
+        title = try? c.decodeIfPresent(String.self, forKey: .title)
+        workspace = try? c.decodeIfPresent(String.self, forKey: .workspace)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+        lastMessageAt = try? c.decodeIfPresent(String.self, forKey: .lastMessageAt)
+        totalTurns = try? c.decodeIfPresent(Int.self, forKey: .totalTurns)
+        warning = try? c.decodeIfPresent(String.self, forKey: .warning)
+        turns = c.list(.turns)
+    }
+
+    var displayTitle: String {
+        if let title, !title.isEmpty { return title }
+        return threadId
+    }
+    var harnessLabel: String { HarnessLabel.name(harness) }
+    var folder: String { (workspace ?? "").split(separator: "/").last.map(String.init) ?? "" }
+    var date: Date? { LLDate.parse(lastMessageAt) }
+}
+
+struct ThreadDetailEnvelope: Decodable {
+    var ok: Bool?
+    var thread: ThreadDetail
+}
+
 struct AgentCandidate: Codable, Identifiable, Hashable {
     var id: String
     var name: String

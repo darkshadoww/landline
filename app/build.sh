@@ -63,6 +63,10 @@ cat > "$OUT/Contents/Info.plist" <<P
 <key>NSAppleEventsUsageDescription</key><string>Landline sends a text through Messages only when you allowed an agent to send and approved it.</string>
 <key>NSContactsUsageDescription</key><string>Landline reads Contacts on your Mac to show sender names and only adds a contact when you approve it.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>CFBundleURLTypes</key><array><dict>
+  <key>CFBundleURLName</key><string>com.landline.app</string>
+  <key>CFBundleURLSchemes</key><array><string>landline</string></array>
+</dict></array>
 </dict></plist>
 P
 

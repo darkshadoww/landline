@@ -314,3 +314,52 @@ func TestStatusWriterUnwrapsForRemoteWebSocketHijack(t *testing.T) {
 		t.Fatalf("statusWriter.Unwrap did not return underlying ResponseWriter")
 	}
 }
+
+func TestVoiceThreadRead(t *testing.T) {
+	e := start(t)
+	e.s.ReadThread = func(harness, threadID string, turns int) (*threads.ThreadContext, error) {
+		return &threads.ThreadContext{
+			Harness:       harness,
+			ID:            threadID,
+			Title:         "Landline codebase",
+			Workspace:     "/workspace/landline",
+			Status:        "active",
+			LastMessageAt: "2026-12-26T21:00:00Z",
+			TotalTurns:    2,
+			Turns: []threads.Turn{
+				{Role: "user", At: "2026-12-26T20:59:00Z", Text: "Fix ntfy deep links"},
+				{Role: "assistant", At: "2026-12-26T21:00:00Z", Text: "Done and verified."},
+			},
+		}, nil
+	}
+
+	_, ps, _ := e.do("POST", "/v1/voice/pair/start", "admin-secret", nil)
+	_, pd, _ := e.do("POST", "/v1/voice/pair/complete", "", map[string]any{"code": ps["code"], "device_name": "Test iPhone"})
+	iosTok, _ := pd["token"].(string)
+
+	// Unauthenticated request rejected.
+	code, _, _ := e.do("GET", "/v1/voice/thread?harness=antigravity-app&thread_id=abc-123", "", nil)
+	if code != 401 {
+		t.Fatalf("expected 401 without token, got %d", code)
+	}
+
+	// Missing params rejected.
+	code, _, _ = e.do("GET", "/v1/voice/thread?harness=antigravity-app", iosTok, nil)
+	if code != 400 {
+		t.Fatalf("expected 400 without thread_id, got %d", code)
+	}
+
+	// Authenticated read returns thread + turns.
+	code, resp, _ := e.do("GET", "/v1/voice/thread?harness=antigravity-app&thread_id=abc-123&turns=10", iosTok, nil)
+	if code != 200 || resp["ok"] != true {
+		t.Fatalf("GET /v1/voice/thread failed: %d %v", code, resp)
+	}
+	thr, _ := resp["thread"].(map[string]any)
+	if thr == nil || thr["title"] != "Landline codebase" || thr["id"] != "abc-123" {
+		t.Fatalf("unexpected thread payload: %v", thr)
+	}
+	turnsList, _ := thr["turns"].([]any)
+	if len(turnsList) != 2 {
+		t.Fatalf("expected 2 turns, got %v", turnsList)
+	}
+}

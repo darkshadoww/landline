@@ -99,40 +99,55 @@ struct ActiveThreadsView: View {
     private func threadRow(_ thread: ThreadCandidate, now: Date) -> some View {
         let selected = thread.selection.isSameTarget(as: session.target)
         let time = LLDate.relative(thread.date, now: now)
-        return Button {
-            select(thread.selection)
-        } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(thread.displayTitle)
-                        .llFont(.row)
-                        .foregroundStyle(LLColor.ink)
-                        .lineLimit(1)
-                    HStack(spacing: 8) {
-                        HarnessBadge(thread.harnessLabel)
-                        if !thread.folder.isEmpty {
-                            Text(thread.folder)
-                                .llFont(.meta)
-                                .foregroundStyle(LLColor.dim)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+        return HStack(spacing: 0) {
+            Button {
+                select(thread.selection)
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(thread.displayTitle)
+                            .llFont(.row)
+                            .foregroundStyle(LLColor.ink)
+                            .lineLimit(1)
+                        HStack(spacing: 8) {
+                            HarnessBadge(thread.harnessLabel)
+                            if !thread.folder.isEmpty {
+                                Text(thread.folder)
+                                    .llFont(.meta)
+                                    .foregroundStyle(LLColor.dim)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !time.isEmpty {
+                        Text(time).llFont(.meta).foregroundStyle(LLColor.dim)
+                    }
+                    if selected { TargetCheck() }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !time.isEmpty {
-                    Text(time).llFont(.meta).foregroundStyle(LLColor.dim)
-                }
-                if selected { TargetCheck() }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 9)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            .buttonStyle(RowPressStyle())
+            .accessibilityLabel([thread.displayTitle, thread.harnessLabel, thread.folder, time].filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+
+            Button {
+                appState.path.append(AppRoute.thread(harness: thread.harness, threadID: thread.threadId))
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LLColor.dim)
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(thread.displayTitle)")
         }
-        .buttonStyle(RowPressStyle())
-        .accessibilityLabel([thread.displayTitle, thread.harnessLabel, thread.folder, time].filter { !$0.isEmpty }.joined(separator: ", "))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// Sets the voice target and goes back to Home, so that the next prompt goes to it.

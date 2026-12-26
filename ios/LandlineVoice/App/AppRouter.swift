@@ -5,6 +5,7 @@ enum EntryAction: Equatable {
     case listen
     case type
     case pair(url: String, code: String)
+    case thread(harness: String, threadID: String)
 }
 
 /// Navigation destinations of the paired stack.
@@ -12,6 +13,7 @@ enum AppRoute: Hashable {
     case history
     case settings
     case threads
+    case thread(harness: String, threadID: String)
     case dispatch(String)
 }
 
@@ -107,6 +109,16 @@ final class AppRouter {
             let code = (items.first { $0.name == "code" }?.value ?? "").filter(\.isNumber)
             guard !server.isEmpty else { return nil }
             return .pair(url: server, code: String(code.prefix(6)))
+        case "thread":
+            let items = parts.queryItems ?? []
+            let value: (String) -> String = { name in
+                items.first { $0.name == name }?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            let threadID = !value("thread_id").isEmpty ? value("thread_id") : (!value("threadId").isEmpty ? value("threadId") : value("id"))
+            guard !threadID.isEmpty else { return nil }
+            let rawHarness = value("harness")
+            let harness = rawHarness.isEmpty ? "antigravity-app" : rawHarness
+            return .thread(harness: harness, threadID: threadID)
         default:
             return nil
         }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +52,7 @@ func (s *Server) voiceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/voice/status", s.voiceAuth(s.voiceStatus))
 	mux.HandleFunc("/v1/voice/config", s.voiceAuth(s.voiceConfig))
 	mux.HandleFunc("/v1/voice/targets", s.voiceAuth(s.voiceTargets))
+	mux.HandleFunc("/v1/voice/thread", s.voiceAuth(s.voiceThread))
 	mux.HandleFunc("/v1/voice/stream", s.voiceAuth(s.voiceStream))
 	mux.HandleFunc("/v1/voice/dispatch", s.voiceAuth(s.voiceDispatch))
 	mux.HandleFunc("/v1/voice/share", s.voiceAuth(s.voiceShare))
@@ -481,6 +483,49 @@ func (s *Server) voiceTargets(w http.ResponseWriter, r *http.Request, c *caller)
 		"harnesses":   threads.DetectedHarnesses(),
 		"threads":     cands,
 		"agents":      agents,
+	})
+}
+
+func (s *Server) readThread(harness, threadID string, turns int) (*threads.ThreadContext, error) {
+	if s.ReadThread != nil {
+		return s.ReadThread(harness, threadID, turns)
+	}
+	return threads.Read(harness, threadID, turns)
+}
+
+// voiceThread handles GET /v1/voice/thread?harness=<harness>&thread_id=<id>&turns=<N>
+// so paired iOS devices can open any harness thread (Antigravity, Claude Code, Codex, etc.)
+// directly from an alert deep link (landline://thread?harness=...&thread_id=...).
+func (s *Server) voiceThread(w http.ResponseWriter, r *http.Request, _ *caller) {
+	if r.Method != http.MethodGet {
+		fail(w, 405, "use GET", "")
+		return
+	}
+	q := r.URL.Query()
+	harness := strings.TrimSpace(q.Get("harness"))
+	threadID := strings.TrimSpace(q.Get("thread_id"))
+	if threadID == "" {
+		threadID = strings.TrimSpace(q.Get("id"))
+	}
+	if harness == "" || threadID == "" {
+		fail(w, 400, "harness and thread_id are required", "pass ?harness=antigravity-app&thread_id=<id>")
+		return
+	}
+	turns, _ := strconv.Atoi(q.Get("turns"))
+	if turns <= 0 {
+		turns = 12
+	}
+	if turns > 30 {
+		turns = 30
+	}
+	tc, err := s.readThread(harness, threadID, turns)
+	if err != nil {
+		fail(w, 404, err.Error(), "verify the thread exists on this Mac")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":     true,
+		"thread": tc,
 	})
 }
 

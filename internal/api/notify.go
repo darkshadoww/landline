@@ -167,8 +167,45 @@ func validNtfyURL(raw string) error {
 	return nil
 }
 
-// ResolveNotifyDeepLink resolves the harness-specific thread deep link (or Landline fallback)
-// for an alert. An explicit valid clickURL always takes precedence.
+func normalizeNotifyHarness(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "codex":
+		return "codex"
+	case "claude-code", "claude", "claude-desktop":
+		return "claude-code"
+	case "antigravity", "antigravity-app", "agy", "agy-app":
+		return "antigravity-app"
+	case "antigravity-cli":
+		return "antigravity-cli"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func isAntigravityHarness(harness string) bool {
+	h := normalizeNotifyHarness(harness)
+	return h == "antigravity-app" || h == "antigravity-cli"
+}
+
+func landlineThreadDeepLink(harness, threadID, caseID string) string {
+	q := url.Values{}
+	if harness != "" {
+		q.Set("harness", harness)
+	}
+	q.Set("thread_id", threadID)
+	if caseID != "" {
+		q.Set("case_id", caseID)
+	}
+	return "landline://thread?" + q.Encode()
+}
+
+// ResolveNotifyDeepLink resolves the harness-specific thread deep link for an alert.
+// Every harness links directly to its own respective thread:
+//   - codex -> codex://threads/<thread_id>?hostId=local
+//   - claude-code -> claude://code/continue?session=<thread_id>
+//   - antigravity / other harnesses -> landline://thread?harness=<harness>&thread_id=<thread_id>
+//
+// An explicit valid clickURL always takes precedence.
 func ResolveNotifyDeepLink(harness, threadID, caseID, explicitClickURL, baseURL string) string {
 	explicitClickURL = strings.TrimSpace(explicitClickURL)
 	if explicitClickURL != "" {
@@ -182,31 +219,29 @@ func ResolveNotifyDeepLink(harness, threadID, caseID, explicitClickURL, baseURL 
 	}
 	threadID = strings.TrimSpace(threadID)
 	caseID = strings.TrimSpace(caseID)
-	harness = strings.ToLower(strings.TrimSpace(harness))
+	harness = normalizeNotifyHarness(harness)
 	if threadID != "" {
 		switch harness {
 		case "codex":
 			return "codex://threads/" + url.PathEscape(threadID) + "?hostId=local"
-		case "claude-code", "claude", "claude-desktop":
+		case "claude-code":
 			return "claude://code/continue?session=" + url.QueryEscape(threadID)
-		case "antigravity", "antigravity-app", "antigravity-cli", "agy":
-			if caseID != "" {
-				return base + "/#lifeline/" + url.PathEscape(caseID)
-			}
-			return base + "/open/thread?harness=antigravity&thread_id=" + url.QueryEscape(threadID)
+		case "antigravity-app", "antigravity-cli":
+			return landlineThreadDeepLink(harness, threadID, caseID)
 		default:
+			if harness != "" {
+				return landlineThreadDeepLink(harness, threadID, caseID)
+			}
 			if caseID != "" {
 				return base + "/#lifeline/" + url.PathEscape(caseID)
 			}
-			if harness != "" {
-				return base + "/open/thread?harness=" + url.QueryEscape(harness) + "&thread_id=" + url.QueryEscape(threadID)
-			}
+			return landlineThreadDeepLink("", threadID, "")
 		}
 	}
 	if caseID != "" {
 		return base + "/#lifeline/" + url.PathEscape(caseID)
 	}
-	if harness == "antigravity" || harness == "antigravity-app" || harness == "antigravity-cli" || harness == "agy" {
+	if isAntigravityHarness(harness) {
 		return "antigravity://open"
 	}
 	return ""
@@ -214,10 +249,10 @@ func ResolveNotifyDeepLink(harness, threadID, caseID, explicitClickURL, baseURL 
 
 // openThreadRedirect handles GET /open/thread?harness=...&thread_id=...&case_id=...
 // Redirects native-URI harnesses (codex, claude-code) directly and renders a clean minimal launcher page
-// for harnesses without a direct thread URI (such as Antigravity, where antigravity://open focuses the app).
+// for harnesses opened via the Landline app (such as Antigravity).
 func (s *Server) openThreadRedirect(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	harness := strings.ToLower(strings.TrimSpace(q.Get("harness")))
+	harness := normalizeNotifyHarness(q.Get("harness"))
 	threadID := strings.TrimSpace(q.Get("thread_id"))
 	caseID := strings.TrimSpace(q.Get("case_id"))
 	switch harness {
@@ -226,7 +261,7 @@ func (s *Server) openThreadRedirect(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "codex://threads/"+url.PathEscape(threadID)+"?hostId=local", http.StatusFound)
 			return
 		}
-	case "claude-code", "claude", "claude-desktop":
+	case "claude-code":
 		if threadID != "" {
 			http.Redirect(w, r, "claude://code/continue?session="+url.QueryEscape(threadID), http.StatusFound)
 			return
@@ -234,22 +269,24 @@ func (s *Server) openThreadRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	appLink := ""
-	appLabel := ""
-	if harness == "antigravity" || harness == "antigravity-app" || harness == "antigravity-cli" || harness == "agy" {
-		appLink = "antigravity://open"
-		appLabel = "Open Antigravity"
+	var btns strings.Builder
+	if threadID != "" {
+		ll := landlineThreadDeepLink(harness, threadID, caseID)
+		btns.WriteString(fmt.Sprintf(`<a class="btn" href="%s">Open in Landline</a> `, html.EscapeString(ll)))
+	}
+	if isAntigravityHarness(harness) {
+		cls := "btn sec"
+		if threadID == "" {
+			cls = "btn"
+		}
+		btns.WriteString(fmt.Sprintf(`<a class="%s" href="antigravity://open">Open Antigravity</a> `, cls))
 	}
 	caseLink := "/#lifeline"
 	if caseID != "" {
 		caseLink = "/#lifeline/" + url.PathEscape(caseID)
 	}
-	var btn string
-	if appLink != "" {
-		btn = fmt.Sprintf(`<a class="btn" href="%s">%s</a> `, html.EscapeString(appLink), html.EscapeString(appLabel))
-	}
 	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Landline Thread</title><style>body{font-family:-apple-system,system-ui,sans-serif;max-width:520px;margin:48px auto;padding:0 20px;color:#1d1c1a;background:#f8f6f2}code{background:#ebe7df;padding:2px 6px;border-radius:4px;word-break:break-all}.btn{display:inline-block;margin-top:16px;padding:10px 16px;border-radius:6px;background:#1d1c1a;color:#fff;text-decoration:none;font-size:14px}.btn.sec{background:transparent;color:#1d1c1a;border:1px solid #c9c3b8}</style></head><body><h2>%s</h2><p>Thread: <code>%s</code></p><div>%s<a class="btn sec" href="%s">Open Lifeline</a></div></body></html>`,
-		html.EscapeString(firstNonEmpty(harness, "Thread")), html.EscapeString(firstNonEmpty(threadID, "(none)")), btn, html.EscapeString(caseLink))
+		html.EscapeString(firstNonEmpty(harness, "Thread")), html.EscapeString(firstNonEmpty(threadID, "(none)")), btns.String(), html.EscapeString(caseLink))
 }
 
 func (s *Server) notifyBaseURL() string {
@@ -312,8 +349,7 @@ end run`
 			if clickURL != "" {
 				req.Header.Set("Click", clickURL)
 				actions := "view, Open thread, " + clickURL
-				lh := strings.ToLower(strings.TrimSpace(harness))
-				if (lh == "antigravity" || lh == "antigravity-app" || lh == "antigravity-cli" || lh == "agy") && clickURL != "antigravity://open" {
+				if isAntigravityHarness(harness) && clickURL != "antigravity://open" {
 					actions += "; view, Open Antigravity, antigravity://open"
 				}
 				req.Header.Set("Actions", actions)

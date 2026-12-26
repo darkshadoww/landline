@@ -856,6 +856,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return true
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard url.scheme?.lowercased() == "landline" else { continue }
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let cmd = (comps?.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
+            let items = comps?.queryItems ?? []
+            let param: (String) -> String = { name in
+                items.first { $0.name == name }?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            switch cmd {
+            case "permissions":
+                openPermissions()
+            case "thread":
+                let harness = param("harness").lowercased()
+                let threadID = param("thread_id").isEmpty ? param("id") : param("thread_id")
+                if harness == "codex", !threadID.isEmpty,
+                   let safe = threadID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                   let target = URL(string: "codex://threads/\(safe)?hostId=local") {
+                    NSWorkspace.shared.open(target)
+                } else if harness.hasPrefix("claude"), !threadID.isEmpty,
+                          let safe = threadID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                          let target = URL(string: "claude://code/continue?session=\(safe)") {
+                    NSWorkspace.shared.open(target)
+                } else if harness.hasPrefix("antigravity") || harness == "agy" {
+                    if let agyURL = URL(string: "antigravity://open") {
+                        NSWorkspace.shared.open(agyURL)
+                    }
+                } else {
+                    open()
+                }
+            default:
+                open()
+            }
+        }
+    }
+
     private func captureTestSnapshots(to dir: String) {
         if let v = perms?.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
             v.cacheDisplay(in: v.bounds, to: rep)

@@ -47,14 +47,14 @@ func TestNotifyDeepLinkResolutionAndHeaders(t *testing.T) {
 		wantLink string
 	}{
 		{
-			name:     "antigravity thread fallback",
+			name:     "antigravity thread deep link",
 			args:     map[string]any{"title": "AGY alert", "message": "Need decision", "harness": "antigravity", "thread_id": "2d1eacc9-9e77-4ddc-82ef-6c896c868a0b"},
-			wantLink: "http://" + e.s.Addr + "/open/thread?harness=antigravity&thread_id=2d1eacc9-9e77-4ddc-82ef-6c896c868a0b",
+			wantLink: "landline://thread?harness=antigravity-app&thread_id=2d1eacc9-9e77-4ddc-82ef-6c896c868a0b",
 		},
 		{
-			name:     "antigravity with case_id",
+			name:     "antigravity with case_id keeps thread_id",
 			args:     map[string]any{"title": "AGY case", "message": "Need approval", "harness": "antigravity", "thread_id": "2d1eacc9-9e77-4ddc-82ef-6c896c868a0b", "case_id": "L-6"},
-			wantLink: "http://" + e.s.Addr + "/#lifeline/L-6",
+			wantLink: "landline://thread?case_id=L-6&harness=antigravity-app&thread_id=2d1eacc9-9e77-4ddc-82ef-6c896c868a0b",
 		},
 		{
 			name:     "codex",
@@ -116,7 +116,7 @@ func TestNotifyDeepLinkResolutionAndHeaders(t *testing.T) {
 		"harness":   "antigravity",
 		"thread_id": "abc-123",
 	})
-	wantAdmin := "http://" + e.s.Addr + "/open/thread?harness=antigravity&thread_id=abc-123"
+	wantAdmin := "landline://thread?harness=antigravity-app&thread_id=abc-123"
 	if code != 200 || adminResp["click_url"] != wantAdmin {
 		t.Fatalf("admin POST /v1/notify failed: code=%d resp=%v", code, adminResp)
 	}

@@ -993,18 +993,18 @@ func (s *Server) baseTools() []toolBase {
 			func(a *store.Agent, args map[string]any) (any, error) {
 				return s.emailLabel(a, args)
 			}},
-		{"notify_user", "Send a quiet, high-signal alert to the user via macOS Notification Center (and optional ntfy topic if configured in Settings). Use ONLY when the user genuinely needs to decide or act right now, or for a time-sensitive operational/security risk. Quiet hours (22:00-08:00 local by default, configurable in Settings): call notify_user normally whenever an alert is warranted instead of skipping it overnight — non-urgent alerts queue durably in SQLite and deliver automatically once quiet hours end; priority='urgent' or 'max' breaks through immediately. Write ZERO-PRIOR-CONTEXT messages: never use vague labels like 'paused for review' or 'action required' — state in 1-2 plain sanitized sentences (a) what the issue/ID is, (b) why it matters (consequence, benefit, or deadline), and (c) the exact next step. Prefer phone-reachable native thread deep links (harness='codex' + thread_id -> codex://threads/<id>?hostId=local when available; 127.0.0.1 and private tailnet URLs are unreachable from phones off tailnet). Keep routine replies, digests, and background updates silent. Never put credentials, OTPs, account numbers, SSNs, email addresses, or raw message bodies in alerts.",
+		{"notify_user", "Send a quiet, high-signal alert to the user via macOS Notification Center (and optional ntfy topic if configured in Settings). Use ONLY when the user genuinely needs to decide or act right now, or for a time-sensitive operational/security risk. Quiet hours (22:00-08:00 local by default, configurable in Settings): call notify_user normally whenever an alert is warranted instead of skipping it overnight — non-urgent alerts queue durably in SQLite and deliver automatically once quiet hours end; priority='urgent' or 'max' breaks through immediately. Write ZERO-PRIOR-CONTEXT messages: never use vague labels like 'paused for review' or 'action required' — state in 1-2 plain sanitized sentences (a) what the issue/ID is, (b) why it matters (consequence, benefit, or deadline), and (c) the exact next step. Always send from the respective working thread using its own harness and thread_id (codex -> codex://threads/<id>?hostId=local, claude-code -> claude://code/continue?session=<id>, antigravity/other harnesses -> landline://thread?harness=<harness>&thread_id=<id>); never proxy alerts through a different harness. Keep routine replies, digests, and background updates silent. Never put credentials, OTPs, account numbers, SSNs, email addresses, or raw message bodies in alerts.",
 			func() map[string]any {
 				props := map[string]any{
 					"title":     str("Short self-contained alert title naming the item/ID and topic (max 120 chars; sanitized)"),
 					"message":   str("Zero-prior-context 1-2 plain sentences: (1) what the issue/ID is, (2) why it matters (consequence/deadline), and (3) exact next step; strictly sanitized"),
 					"priority":  str("Optional: low, default, high (queued during quiet hours until quiet hours end), or urgent/max (breaks through quiet hours immediately)"),
-					"harness":   str("Optional owning harness: codex (preferred for phone-reachable codex://threads/<id>?hostId=local deep links), claude-code, or antigravity"),
-					"thread_id": str("Optional owning thread/conversation UUID to open on tap (prefer a native Codex thread UUID for phone-reachable alerts)"),
-					"click_url": str("Optional explicit deep link or URL to open on tap (overrides auto-resolved harness link; avoid 127.0.0.1 or *.ts.net for mobile alerts)"),
+					"harness":   str("Owning harness of the thread sending the alert: antigravity-app, antigravity-cli, claude-code, or codex"),
+					"thread_id": str("Owning thread/conversation UUID of the thread sending the alert so tapping opens that exact thread"),
+					"click_url": str("Optional explicit deep link or URL to open on tap (overrides auto-resolved harness link; omit unless overriding)"),
 				}
 				if s.lifelineFeatureEnabled() {
-					props["case_id"] = str("Optional Lifeline Case ID fallback (e.g. L-1); note local/tailnet dashboard URLs are unreachable from phones off tailnet")
+					props["case_id"] = str("Optional Lifeline Case ID (e.g. L-1); preserved alongside harness+thread_id")
 				}
 				return obj(props, "title", "message")
 			}(), false, "events:read",

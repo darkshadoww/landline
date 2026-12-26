@@ -56,6 +56,12 @@ final class AppState {
             } else {
                 pendingPair = request
             }
+        case .thread(let harness, let threadID):
+            guard session != nil else { return }
+            pendingListen = false
+            pendingType = false
+            path = NavigationPath()
+            path.append(AppRoute.thread(harness: harness, threadID: threadID))
         }
     }
 

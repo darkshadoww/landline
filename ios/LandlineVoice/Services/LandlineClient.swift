@@ -112,6 +112,15 @@ struct LandlineClient: Sendable {
 
     func targets() async throws -> VoiceTargets { try await get("v1/voice/targets") }
 
+    func readThread(harness: String, threadID: String, turns: Int = 16) async throws -> ThreadDetail {
+        let envelope: ThreadDetailEnvelope = try await get("v1/voice/thread", query: [
+            URLQueryItem(name: "harness", value: harness),
+            URLQueryItem(name: "thread_id", value: threadID),
+            URLQueryItem(name: "turns", value: String(turns)),
+        ])
+        return envelope.thread
+    }
+
     // MARK: Dispatch
 
     func dispatches(limit: Int) async throws -> [Dispatch] {

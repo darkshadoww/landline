@@ -113,7 +113,7 @@ const defaultAgentsMD = `# Lifeline Agent Contract
 ## Phone-Reachable, Zero-Prior-Context Notifications (ntfy)
 - Keep alerts rare: notify only for urgent user decisions, material time-sensitive risk, or explicit reminders.
 - Write self-contained 1–2 sentence messages assuming zero prior context (what the issue/ID is, why it matters, and the exact next step); omit credentials, OTPs, account numbers, SSNs, email addresses, and raw bodies.
-- Prefer phone-reachable native thread deep links via Landline ` + "`notify_user`" + ` (` + "`harness=\"codex\"`" + ` + ` + "`thread_id`" + ` -> ` + "`codex://threads/<id>?hostId=local`" + ` when available).
+- Send alerts directly from the respective owning thread via Landline ` + "`notify_user`" + ` using that thread's own ` + "`harness`" + ` and ` + "`thread_id`" + ` (` + "`antigravity-app`" + ` -> ` + "`landline://thread?harness=antigravity-app&thread_id=<id>`" + `, ` + "`claude-code`" + ` -> ` + "`claude://code/continue?session=<id>`" + `, ` + "`codex`" + ` -> ` + "`codex://threads/<id>?hostId=local`" + `); never proxy alerts through another harness.
 
 ## Execution & Verification
 - Inspect a Case with ` + "`landline lifeline show <id>`" + ` and check required checklist steps with ` + "`landline lifeline next <id>`" + ` / ` + "`check <id>`" + `.
