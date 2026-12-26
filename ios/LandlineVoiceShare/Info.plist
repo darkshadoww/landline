@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LLKeychainAccessGroup</key>
 	<string>$(DEVELOPMENT_TEAM).$(LL_BUNDLE_ID).shared</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Landline uses the microphone to dictate instructions for shared items.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

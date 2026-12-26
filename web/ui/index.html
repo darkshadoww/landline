@@ -487,6 +487,7 @@ img.qr{width:220px;height:220px;image-rendering:pixelated;border:8px solid #fff;
     </section>
 
     <section id="v-dash" role="tabpanel" hidden>
+      <div id="homeUpdateBanner" hidden style="margin-bottom:14px"></div>
       <div class="grid">
         <div class="card"><h2>Sources</h2><div id="sources"></div><div class="out" id="srcTestOut" style="margin-top:8px"></div></div>
         <div class="card"><h2>Agents</h2><div id="agents"></div></div>
@@ -1141,24 +1142,27 @@ function syncFinishSetupBtn(){
   btn.disabled=false;
   btn.title="";
 }
+let homeUpdateDismissedSig="";
 async function loadUpdates(silent,autoCheck){
-  const box=$("#updateBox"); if(!box) return;
+  const box=$("#updateBox");
   try{
     const j=await api("/v1/update/status");
     updateState=j;
     renderUpdates();
+    renderHomeUpdateBanner();
     if(autoCheck&&!updateOnboardChecked&&(!j.status||!j.status.last_check)){
       updateOnboardChecked=true;
       try{
         const chk=await api("/v1/update/check","POST",{});
         updateState=chk;
         renderUpdates();
+        renderHomeUpdateBanner();
       }catch(e){
         const out=$("#updateOut"); if(out) out.innerHTML=errOut(e);
       }
     }
   }catch(e){
-    if(!silent) box.innerHTML=`<div class="out">${errOut(e)}</div>`;
+    if(!silent&&box) box.innerHTML=`<div class="out">${errOut(e)}</div>`;
   }
 }
 function renderUpdateLogs(logs,extraLine){
@@ -1169,6 +1173,109 @@ function renderUpdateLogs(logs,extraLine){
 }
 let updLiveTimer=0;
 function stopUpdateLogPoll(){if(updLiveTimer){clearInterval(updLiveTimer);updLiveTimer=0}}
+async function startUpdateInstall(instBtn,outEl){
+  const u=(updateState&&updateState.status)||{};
+  const prevCommit=u.current_commit||"";
+  const startedAt=Date.now();
+  let lastLogs=[];
+  const paintProgress=(banner,logs,extra)=>{
+    if(logs&&logs.length) lastLogs=logs;
+    if(outEl) outEl.innerHTML=banner+renderUpdateLogs(lastLogs,extra);
+  };
+  paintProgress(busyLine("Starting update…"),["Starting download and verification…"]);
+  if(instBtn){instBtn.disabled=true;instBtn.textContent="Updating…"}
+  restartingUntil=startedAt+45000;
+  stopUpdateLogPoll();
+  updLiveTimer=setInterval(async()=>{
+    try{
+      const s=await api("/v1/update/status");
+      const st2=s&&s.status;
+      if(st2&&st2.progress_log&&st2.progress_log.length){
+        const stage=st2.state==="downloading"?"Downloading update…":st2.state==="installing"?"Verifying and installing…":st2.state==="restarting"?"Restarting Landline…":"Updating…";
+        paintProgress(busyLine(stage),st2.progress_log);
+      }
+    }catch(_){}
+  },500);
+  try{
+    const res=await api("/v1/update/install","POST",{});
+    stopUpdateLogPoll();
+    if(res&&res.status&&res.status.progress_log) lastLogs=res.status.progress_log;
+    paintProgress(busyLine("Update installed. Waiting for Landline to restart…"),lastLogs,"Waiting for new daemon on /healthz…");
+    toast("Update installed; restarting");
+    const pollRestart=async()=>{
+      for(let i=0;i<30;i++){
+        await new Promise(r=>setTimeout(r,1000));
+        try{
+          const hr=await fetch("/healthz",{cache:"no-store"});
+          if(hr.ok){
+            const hj=await hr.json();
+            const elapsed=Date.now()-startedAt;
+            if(hj&&hj.ok&&hj.commit&&prevCommit&&hj.commit!==prevCommit){
+              restartingUntil=0;
+              paintProgress(line("ok",`Updated to v${hj.version||""} (${String(hj.commit).slice(0,7)}). Reloading…`),lastLogs,`New daemon ready (${String(hj.commit).slice(0,7)})`);
+              toast("Landline updated");
+              setTimeout(()=>location.reload(),450);
+              return;
+            }
+            if(elapsed>18000&&i%3===0){
+              paintProgress(busyLine("Still waiting for restarted daemon…"),lastLogs,`Still answering on ${String((hj&&hj.commit)||"").slice(0,7)} (${Math.round(elapsed/1000)}s)`);
+            }
+          }
+        }catch(_){
+          paintProgress(busyLine("Restarting Landline daemon…"),lastLogs,"Daemon stopped; waiting for launchd to start new build…");
+        }
+      }
+      restartingUntil=0;
+      paintProgress(line("warn","Restart timed out — click Check now or reload this page."),lastLogs,"Timed out waiting for new commit on /healthz");
+      if(instBtn){instBtn.disabled=false;instBtn.textContent="Retry update"}
+      loadUpdates(true);
+    };
+    pollRestart();
+  }catch(e){
+    stopUpdateLogPoll();
+    restartingUntil=0;
+    if(outEl) outEl.innerHTML=errOut(e)+renderUpdateLogs(lastLogs);
+    if(instBtn){instBtn.disabled=false;instBtn.textContent="Update now"}
+    loadUpdates(true);
+  }
+}
+function renderHomeUpdateBanner(){
+  const host=$("#homeUpdateBanner"); if(!host) return;
+  const u=(updateState&&updateState.status)||null;
+  const latest=u&&u.latest||null;
+  const sig=latest?`${latest.version||""}:${String(latest.commit||"").slice(0,7)}`:"";
+  const activeInstall=u&&(u.state==="downloading"||u.state==="installing"||u.state==="restarting");
+  if(!u||(!u.update_available&&!activeInstall)||(sig&&homeUpdateDismissedSig===sig&&!activeInstall)){
+    host.hidden=true;
+    host.innerHTML="";
+    return;
+  }
+  const verLabel=latest?`v${latest.version||""}${latest.commit?` (${String(latest.commit).slice(0,7)})`:""}`:"";
+  const busy=u.state==="checking"||u.state==="downloading"||u.state==="installing";
+  const isRestarting=u.state==="restarting";
+  host.hidden=false;
+  const prevOut=$("#homeUpdateOut")?.innerHTML||"";
+  host.innerHTML=`
+    <div class="card" style="margin:0;border:1.5px solid var(--amber);background:linear-gradient(180deg,color-mix(in srgb,var(--amber) 9%,var(--panel)),var(--panel));padding:12px 14px">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="lamp" style="background:var(--amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber) 22%,transparent)"></span>
+        <strong style="font-size:14px">Update available</strong>
+        ${verLabel?`<span class="mono" style="font-size:12px;color:var(--ink-2)">${esc(verLabel)}</span>`:""}
+        <div style="margin-left:auto;display:flex;align-items:center;gap:8px">
+          ${u.can_self_update
+            ? `<button type="button" class="btn sm" id="homeUpdInstallBtn" ${busy?"disabled":""}>${busy?"Updating…":(isRestarting?"Restarting…":"Update now")}</button>`
+            : (latest&&latest.release_url?`<a class="btn sm" target="_blank" rel="noopener" href="${esc(safeUrl(latest.release_url))}">Download</a>`:"")}
+          ${latest&&latest.release_url&&u.can_self_update?`<a class="btn sm ghost" target="_blank" rel="noopener" href="${esc(safeUrl(latest.release_url))}">Notes</a>`:""}
+          ${!busy&&!isRestarting?`<button type="button" class="kill" id="homeUpdDismissBtn" aria-label="Dismiss update banner" title="Dismiss">×</button>`:""}
+        </div>
+      </div>
+      <div class="out" id="homeUpdateOut" style="margin-top:6px">${prevOut}</div>
+    </div>`;
+  const btn=$("#homeUpdInstallBtn");
+  if(btn) btn.onclick=()=>startUpdateInstall(btn,$("#homeUpdateOut"));
+  const dis=$("#homeUpdDismissBtn");
+  if(dis) dis.onclick=()=>{homeUpdateDismissedSig=sig||"dismissed";renderHomeUpdateBanner()};
+}
 function renderUpdates(){
   const box=$("#updateBox"); if(!box||!updateState) return;
   const u=updateState.status||{};
@@ -1201,6 +1308,7 @@ function renderUpdates(){
       const r=await api("/v1/update/config","POST",{auto_update:next});
       updateState={...updateState,status:r.status};
       renderUpdates();
+      renderHomeUpdateBanner();
       toast(next?"Automatic updates on":"Automatic updates off");
     }catch(e){$("#updateOut").innerHTML=errOut(e)}
   };
@@ -1214,6 +1322,7 @@ function renderUpdates(){
       const r=await api("/v1/update/check","POST",{});
       updateState=r;
       renderUpdates();
+      renderHomeUpdateBanner();
       toast(r.status&&r.status.update_available?"Update available":"Landline is up to date");
     }catch(e){
       if(out) out.innerHTML=errOut(e);
@@ -1221,72 +1330,7 @@ function renderUpdates(){
     }
   };
   const inst=$("#updInstallBtn");
-  if(inst) inst.onclick=async()=>{
-    const out=$("#updateOut");
-    const prevCommit=u.current_commit||"";
-    const startedAt=Date.now();
-    let lastLogs=[];
-    const paintProgress=(banner,logs,extra)=>{
-      if(logs&&logs.length) lastLogs=logs;
-      if(out) out.innerHTML=banner+renderUpdateLogs(lastLogs,extra);
-    };
-    paintProgress(busyLine("Starting update…"),["Starting download and verification…"]);
-    inst.disabled=true; inst.textContent="Updating…";
-    restartingUntil=startedAt+45000;
-    stopUpdateLogPoll();
-    updLiveTimer=setInterval(async()=>{
-      try{
-        const s=await api("/v1/update/status");
-        const st2=s&&s.status;
-        if(st2&&st2.progress_log&&st2.progress_log.length){
-          const stage=st2.state==="downloading"?"Downloading update…":st2.state==="installing"?"Verifying and installing…":st2.state==="restarting"?"Restarting Landline…":"Updating…";
-          paintProgress(busyLine(stage),st2.progress_log);
-        }
-      }catch(_){}
-    },500);
-    try{
-      const res=await api("/v1/update/install","POST",{});
-      stopUpdateLogPoll();
-      if(res&&res.status&&res.status.progress_log) lastLogs=res.status.progress_log;
-      paintProgress(busyLine("Update installed. Waiting for Landline to restart…"),lastLogs,"Waiting for new daemon on /healthz…");
-      toast("Update installed; restarting");
-      const pollRestart=async()=>{
-        for(let i=0;i<30;i++){
-          await new Promise(r=>setTimeout(r,1000));
-          try{
-            const hr=await fetch("/healthz",{cache:"no-store"});
-            if(hr.ok){
-              const hj=await hr.json();
-              const elapsed=Date.now()-startedAt;
-              if(hj&&hj.ok&&hj.commit&&prevCommit&&hj.commit!==prevCommit){
-                restartingUntil=0;
-                paintProgress(line("ok",`Updated to v${hj.version||""} (${String(hj.commit).slice(0,7)}). Reloading…`),lastLogs,`New daemon ready (${String(hj.commit).slice(0,7)})`);
-                toast("Landline updated");
-                setTimeout(()=>location.reload(),450);
-                return;
-              }
-              if(elapsed>18000&&i%3===0){
-                paintProgress(busyLine("Still waiting for restarted daemon…"),lastLogs,`Still answering on ${String((hj&&hj.commit)||"").slice(0,7)} (${Math.round(elapsed/1000)}s)`);
-              }
-            }
-          }catch(_){
-            paintProgress(busyLine("Restarting Landline daemon…"),lastLogs,"Daemon stopped; waiting for launchd to start new build…");
-          }
-        }
-        restartingUntil=0;
-        paintProgress(line("warn","Restart timed out — click Check now or reload this page."),lastLogs,"Timed out waiting for new commit on /healthz");
-        inst.disabled=false; inst.textContent="Retry install & restart";
-        loadUpdates(true);
-      };
-      pollRestart();
-    }catch(e){
-      stopUpdateLogPoll();
-      restartingUntil=0;
-      if(out) out.innerHTML=errOut(e)+renderUpdateLogs(lastLogs);
-      inst.disabled=false; inst.textContent="Install & restart";
-      loadUpdates(true);
-    }
-  };
+  if(inst) inst.onclick=()=>startUpdateInstall(inst,$("#updateOut"));
 }
 function drawMP(){
   const box=$("#mpBox"); if(!box) return;
@@ -3782,6 +3826,7 @@ document.addEventListener("visibilitychange",()=>{
 window.addEventListener("focus",()=>{
   if(document.hidden||!key) return;
   if(view==="perms"||!mpOK()) loadMP().then(()=>{if(view==="perms") drawMP();renderNav()});
+  if(view==="dash") loadUpdates(true);
 });
 
 (async()=>{
@@ -3793,7 +3838,8 @@ window.addEventListener("focus",()=>{
   await loadMP();
   loadHealAgents();
   loadDetect();
-  if(!setupDone){loadPower();loadUpdates(true)}
+  loadUpdates(true);
+  if(!setupDone){loadPower()}
   renderNav();
   $("#finishSetup").onclick=async()=>{await markSetupDone();show("dash")};
 
@@ -3818,6 +3864,7 @@ window.addEventListener("focus",()=>{
   setInterval(async()=>{if(document.hidden||(view!=="perms"&&mpOK())) return;await loadMP();if(view==="perms") drawMP();renderNav()},2000);
   setInterval(()=>{if(document.hidden||view!=="sources") return;loadGcloud();if(!gmPoll) renderGmail()},3000);
   setInterval(()=>{if(document.hidden||view!=="rules") return;loadRules(true)},4000);
+  setInterval(()=>{if(!document.hidden) loadUpdates(true)},300000);
 })();
 window.LL={api,esc,toast,errOut,line,busyLine,copyText,fmtDateTime,fmtDate,fmtTime,isOnboarding:()=>!setupDone,go:show,setVoicePaired:n=>{voicePairedCount=Number(n)||0;if(!setupDone) renderNav()}};
 </script>

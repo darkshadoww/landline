@@ -135,6 +135,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LLKeychainAccessGroup: $(DEVELOPMENT_TEAM).$(LL_BUNDLE_ID).shared
+        NSMicrophoneUsageDescription: Landline uses the microphone to dictate instructions for shared items.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         NSExtension:
@@ -157,6 +158,7 @@ targets:
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
     dependencies:
+      - sdk: AVFoundation.framework
       - sdk: SwiftUI.framework
       - sdk: UniformTypeIdentifiers.framework
 

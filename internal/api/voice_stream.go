@@ -140,7 +140,7 @@ func (s *Server) voiceStream(w http.ResponseWriter, r *http.Request, c *caller) 
 			continue
 		}
 		var ctrl struct {
-			Type           string `json:"type"` // "commit" | "cancel"
+			Type           string `json:"type"` // "commit" | "transcribe" | "cancel"
 			Mode           string `json:"mode"`
 			AutoRoute      *bool  `json:"auto_route"`
 			TargetHarness  string `json:"target_harness"`
@@ -156,7 +156,7 @@ func (s *Server) voiceStream(w http.ResponseWriter, r *http.Request, c *caller) 
 			clientConn.Close(websocket.StatusNormalClosure, "cancelled")
 			return
 		}
-		if ctrl.Type != "commit" {
+		if ctrl.Type != "commit" && ctrl.Type != "transcribe" {
 			continue
 		}
 		tCommit := time.Now()
@@ -179,6 +179,22 @@ func (s *Server) voiceStream(w http.ResponseWriter, r *http.Request, c *caller) 
 		}
 		mu.Unlock()
 		sttFlushMs := time.Since(tCommit).Milliseconds()
+
+		if ctrl.Type == "transcribe" {
+			finalTxt := ""
+			if raw != "" {
+				finalTxt, _ = mgr.ApplyCorrections(raw)
+				finalTxt = strings.TrimSpace(finalTxt)
+			}
+			_ = writeWSJSON(ctx, clientConn, map[string]any{
+				"type":         "transcribed",
+				"text":         finalTxt,
+				"raw":          raw,
+				"stt_flush_ms": sttFlushMs,
+			})
+			clientConn.Close(websocket.StatusNormalClosure, "transcribed")
+			return
+		}
 
 		if raw == "" {
 			_ = writeWSJSON(ctx, clientConn, map[string]any{"type": "error", "code": "empty_transcript", "error": "no speech detected"})

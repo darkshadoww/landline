@@ -24,6 +24,7 @@ enum SharePalette {
     static let green = dynamic(light: 0x2D6A4F, dark: 0x53A57E)
     static let greenSoft = dynamic(light: 0xE2F0E8, dark: 0x172A21)
     static let red = dynamic(light: 0xB83B2A, dark: 0xE06250)
+    static let redSoft = dynamic(light: 0xF7DFDB, dark: 0x361B17)
 }
 
 @MainActor
@@ -40,11 +41,42 @@ final class ShareSheetModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var receipt: ShareReceipt?
 
+    @Published var dictationState: ShareVoiceDictation.State = .idle
+    @Published var audioLevel: Float = 0
+
+    private let dictation = ShareVoiceDictation()
     private var extraction: ShareExtractionResult?
+    private var notePrefixBeforeDictation = ""
+    private var fallbackAudioURL: URL?
+    private var autoStartedMic = false
+
+    var isListening: Bool {
+        switch dictationState {
+        case .connecting, .listening, .recordingFallback:
+            return true
+        default:
+            return false
+        }
+    }
 
     var canSend: Bool {
         guard pairing != nil, !isExtracting, !isSending, receipt == nil else { return false }
-        return !items.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return !items.isEmpty
+            || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || isListening
+            || fallbackAudioURL != nil
+    }
+
+    init() {
+        dictation.onStateChange = { [weak self] state in
+            self?.dictationState = state
+        }
+        dictation.onLevel = { [weak self] level in
+            self?.audioLevel = level
+        }
+        dictation.onTranscript = { [weak self] live in
+            self?.applyDictatedText(live)
+        }
     }
 
     func start(extensionItems: [NSExtensionItem]) {
@@ -64,6 +96,51 @@ final class ShareSheetModel: ObservableObject {
                     self.targets = fetched
                 }
             }
+            if !autoStartedMic {
+                autoStartedMic = true
+                startListening()
+            }
+        }
+    }
+
+    func startListening() {
+        guard let pairing, !isListening, !isSending, receipt == nil else { return }
+        clearFallbackAudio()
+        notePrefixBeforeDictation = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task {
+            await dictation.start(pairing: pairing)
+        }
+    }
+
+    func stopListening(finalize: Bool = false) async {
+        guard isListening else { return }
+        let (finalText, audioURL) = await dictation.stop(finalize: finalize)
+        if let finalText, !finalText.isEmpty {
+            applyDictatedText(finalText)
+        }
+        if let audioURL {
+            fallbackAudioURL = audioURL
+        }
+        notePrefixBeforeDictation = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func toggleListening() {
+        if isListening {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task { await stopListening(finalize: true) }
+        } else {
+            startListening()
+        }
+    }
+
+    private func applyDictatedText(_ segment: String) {
+        let clean = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if notePrefixBeforeDictation.isEmpty {
+            note = clean
+        } else {
+            note = notePrefixBeforeDictation + " " + clean
         }
     }
 
@@ -75,12 +152,35 @@ final class ShareSheetModel: ObservableObject {
         guard let pairing, canSend else { return }
         isSending = true
         errorMessage = nil
-        let currentItems = items
-        let currentTitle = pageTitle
-        let currentNote = note
-        let currentTarget = selectedTarget
 
         Task {
+            if isListening {
+                await stopListening(finalize: true)
+            }
+            var currentItems = items
+            if let audioURL = fallbackAudioURL, FileManager.default.fileExists(atPath: audioURL.path) {
+                let size = (try? FileManager.default.attributesOfItem(atPath: audioURL.path)[.size] as? Int64) ?? 0
+                currentItems.append(SharedAttachment(
+                    kind: .audio,
+                    fileURL: audioURL,
+                    filename: "voice-instruction.m4a",
+                    mimeType: "audio/mp4",
+                    sizeBytes: size,
+                    thumbnail: nil,
+                    urlString: nil,
+                    textContent: nil,
+                    title: nil
+                ))
+            }
+            let currentTitle = pageTitle
+            let currentNote = note
+            let currentTarget = selectedTarget
+
+            guard !currentItems.isEmpty || !currentNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.isSending = false
+                return
+            }
+
             do {
                 let sent = try await ShareClient.send(
                     pairing: pairing,
@@ -90,6 +190,7 @@ final class ShareSheetModel: ObservableObject {
                     target: currentTarget
                 )
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                self.clearFallbackAudio()
                 self.isSending = false
                 self.receipt = sent
                 try? await Task.sleep(for: .milliseconds(700))
@@ -102,7 +203,16 @@ final class ShareSheetModel: ObservableObject {
         }
     }
 
+    private func clearFallbackAudio() {
+        if let url = fallbackAudioURL {
+            try? FileManager.default.removeItem(at: url)
+            fallbackAudioURL = nil
+        }
+    }
+
     func cleanup() {
+        dictation.cancel()
+        clearFallbackAudio()
         extraction?.cleanup()
         extraction = nil
     }
@@ -137,6 +247,11 @@ struct ShareSheetView: View {
             targetPickerSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .onChange(of: noteFocused) { _, focused in
+            if focused && model.isListening {
+                Task { await model.stopListening(finalize: false) }
+            }
         }
     }
 
@@ -196,7 +311,7 @@ struct ShareSheetView: View {
                 if model.isExtracting {
                     HStack(spacing: 10) {
                         ProgressView().tint(SharePalette.amber)
-                        Text("Preparing shared items...")
+                        Text("Loading shared item...")
                             .font(.system(size: 14))
                             .foregroundStyle(SharePalette.ink2)
                     }
@@ -207,16 +322,7 @@ struct ShareSheetView: View {
                     attachmentsSection
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Add an instruction...", text: $model.note, axis: .vertical)
-                        .lineLimit(2...6)
-                        .font(.system(size: 16))
-                        .foregroundStyle(SharePalette.ink)
-                        .focused($noteFocused)
-                        .submitLabel(.done)
-                }
-                .padding(14)
-                .background(cardBackground)
+                instructionsCard
 
                 ForEach(model.warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
@@ -235,6 +341,138 @@ struct ShareSheetView: View {
             .padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var instructionsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField(notePlaceholder, text: $model.note, axis: .vertical)
+                .lineLimit(3...8)
+                .font(.system(size: 16))
+                .foregroundStyle(SharePalette.ink)
+                .focused($noteFocused)
+                .submitLabel(.done)
+
+            Divider().overlay(SharePalette.rule)
+
+            HStack(spacing: 10) {
+                Button {
+                    if !model.isListening {
+                        noteFocused = false
+                    }
+                    model.toggleListening()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: model.isListening ? "stop.fill" : "mic.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(micButtonTitle)
+                            .font(.system(size: 14, weight: .semibold))
+                        if model.isListening {
+                            ShareLevelBars(level: model.audioLevel)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(model.isListening ? SharePalette.red : SharePalette.onAmber)
+                    .background(
+                        Capsule().fill(model.isListening ? SharePalette.redSoft : SharePalette.amber)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isSending)
+
+                if let status = micStatusLabel {
+                    Text(status)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(SharePalette.dim)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if !model.note.isEmpty && !model.isListening {
+                    Button {
+                        model.note = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(SharePalette.dim)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear")
+                }
+
+                Button {
+                    if noteFocused {
+                        noteFocused = false
+                    } else {
+                        if model.isListening {
+                            Task { await model.stopListening(finalize: false) }
+                        }
+                        noteFocused = true
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: noteFocused ? "keyboard.chevron.compact.down" : "keyboard")
+                            .font(.system(size: 14, weight: .medium))
+                        if !noteFocused {
+                            Text("Type")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(SharePalette.ink2)
+                    .background(
+                        Capsule()
+                            .fill(SharePalette.paper)
+                            .overlay(Capsule().stroke(SharePalette.rule, lineWidth: 1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isSending)
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(SharePalette.panel)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(model.isListening ? SharePalette.amber : SharePalette.rule, lineWidth: model.isListening ? 1.5 : 1)
+                )
+        )
+    }
+
+    private var notePlaceholder: String {
+        switch model.dictationState {
+        case .listening, .connecting:
+            return "Listening..."
+        case .recordingFallback:
+            return "Recording voice note..."
+        default:
+            return "Speak or type instructions..."
+        }
+    }
+
+    private var micButtonTitle: String {
+        switch model.dictationState {
+        case .connecting: return "Starting"
+        case .listening: return "Listening"
+        case .recordingFallback: return "Recording"
+        default: return "Mic"
+        }
+    }
+
+    private var micStatusLabel: String? {
+        switch model.dictationState {
+        case .permissionDenied:
+            return "Mic off in Settings"
+        case .failed:
+            return "Mic unavailable"
+        default:
+            return nil
+        }
     }
 
     private var targetRow: some View {
@@ -513,5 +751,23 @@ struct ShareSheetView: View {
         default:
             return item.formattedSize.isEmpty ? item.mimeType : item.formattedSize
         }
+    }
+}
+
+private struct ShareLevelBars: View {
+    let level: Float
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(0..<3, id: \.self) { idx in
+                let scale: CGFloat = idx == 1 ? 1.0 : 0.65
+                let h = max(4, min(14, 4 + CGFloat(level) * 12 * scale))
+                Capsule()
+                    .fill(SharePalette.red)
+                    .frame(width: 2.5, height: h)
+            }
+        }
+        .frame(height: 14)
+        .animation(.easeOut(duration: 0.08), value: level)
     }
 }
