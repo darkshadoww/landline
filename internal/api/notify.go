@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,29 +15,144 @@ import (
 	"github.com/delty/landline/internal/store"
 )
 
+const (
+	defaultQuietStart   = "22:00"
+	defaultQuietEnd     = "08:00"
+	notifyFlushInterval = 30 * time.Second
+	notifyMaxAttempts   = 10
+)
+
 type notifyConfig struct {
-	NtfyURL string `json:"ntfy_url"`
-	MacOS   bool   `json:"macos"`
+	NtfyURL           string `json:"ntfy_url"`
+	MacOS             bool   `json:"macos"`
+	QuietHoursEnabled *bool  `json:"quiet_hours_enabled,omitempty"`
+	QuietStart        string `json:"quiet_start,omitempty"`
+	QuietEnd          string `json:"quiet_end,omitempty"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// quietHours returns the normalized quiet-hours configuration (defaults: enabled, 22:00-08:00 local).
+func (c notifyConfig) quietHours() (enabled bool, start, end string) {
+	enabled = true
+	if c.QuietHoursEnabled != nil {
+		enabled = *c.QuietHoursEnabled
+	}
+	sh, sm, ok1 := parseClockHHMM(c.QuietStart)
+	eh, em, ok2 := parseClockHHMM(c.QuietEnd)
+	if !ok1 || !ok2 || (sh == eh && sm == em) {
+		return enabled, defaultQuietStart, defaultQuietEnd
+	}
+	return enabled, fmt.Sprintf("%02d:%02d", sh, sm), fmt.Sprintf("%02d:%02d", eh, em)
+}
+
+func parseClockHHMM(raw string) (hour, min int, ok bool) {
+	raw = strings.TrimSpace(raw)
+	parts := strings.Split(raw, ":")
+	if len(parts) != 2 || len(parts[0]) < 1 || len(parts[0]) > 2 || len(parts[1]) != 2 {
+		return 0, 0, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, 0, false
+	}
+	return h, m, true
+}
+
+// inQuietHours reports whether now (in its location, defaulting to time.Local) falls inside
+// [start, end) and, when true, returns the exact local wall-clock time when quiet hours end.
+// Supports both overnight windows (e.g. 22:00-08:00) and same-day windows (e.g. 01:00-07:00).
+func inQuietHours(now time.Time, start, end string) (bool, time.Time) {
+	sh, sm, ok1 := parseClockHHMM(start)
+	eh, em, ok2 := parseClockHHMM(end)
+	if !ok1 || !ok2 {
+		sh, sm, eh, em = 22, 0, 8, 0
+	}
+	startMin := sh*60 + sm
+	endMin := eh*60 + em
+	if startMin == endMin {
+		return false, time.Time{}
+	}
+	loc := now.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	local := now.In(loc)
+	curMin := local.Hour()*60 + local.Minute()
+	if startMin > endMin {
+		// Overnight wrap (for example 22:00 -> 08:00 next day).
+		if curMin >= startMin {
+			return true, time.Date(local.Year(), local.Month(), local.Day()+1, eh, em, 0, 0, loc)
+		}
+		if curMin < endMin {
+			return true, time.Date(local.Year(), local.Month(), local.Day(), eh, em, 0, 0, loc)
+		}
+		return false, time.Time{}
+	}
+	// Same-day range (for example 01:00 -> 07:00).
+	if curMin >= startMin && curMin < endMin {
+		return true, time.Date(local.Year(), local.Month(), local.Day(), eh, em, 0, 0, loc)
+	}
+	return false, time.Time{}
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 // notifyRequest holds parameters for a user alert sent via notify_user or /v1/notify.
 type notifyRequest struct {
-	AgentID  string
-	Title    string
-	Message  string
-	Priority string
-	ClickURL string
-	Harness  string
-	ThreadID string
-	CaseID   string
+	AgentID          string
+	Title            string
+	Message          string
+	Priority         string
+	ClickURL         string
+	Harness          string
+	ThreadID         string
+	CaseID           string
+	BypassQuietHours bool
 }
 
 func (s *Server) loadNotifyConfig() notifyConfig {
-	cfg := notifyConfig{MacOS: true}
+	cfg := notifyConfig{
+		MacOS:             true,
+		QuietHoursEnabled: boolPtr(true),
+		QuietStart:        defaultQuietStart,
+		QuietEnd:          defaultQuietEnd,
+	}
 	if !s.S.GetJSON("notify.config", &cfg) {
 		cfg.MacOS = true
 	}
+	enabled, start, end := cfg.quietHours()
+	cfg.QuietHoursEnabled = boolPtr(enabled)
+	cfg.QuietStart = start
+	cfg.QuietEnd = end
 	return cfg
+}
+
+func (s *Server) notifyStatus(cfg notifyConfig, now time.Time) map[string]any {
+	enabled, start, end := cfg.quietHours()
+	quiet, nextDeliver := false, time.Time{}
+	if enabled {
+		quiet, nextDeliver = inQuietHours(now, start, end)
+	}
+	out := map[string]any{
+		"ntfy_url":            cfg.NtfyURL,
+		"macos":               cfg.MacOS,
+		"quiet_hours_enabled": enabled,
+		"quiet_start":         start,
+		"quiet_end":           end,
+		"in_quiet_hours":      quiet,
+		"queued_count":        s.S.CountQueuedAlerts(),
+	}
+	if quiet && !nextDeliver.IsZero() {
+		out["next_delivery"] = nextDeliver.Format(time.RFC3339)
+	}
+	return out
 }
 
 func validNtfyURL(raw string) error {
@@ -150,42 +266,25 @@ func (s *Server) notifyBaseURL() string {
 	return "http://" + addr
 }
 
-// notifyUser sends a native macOS Notification Center alert and, when configured, an ntfy push notification.
-func (s *Server) notifyUser(agentID, title, message, priority, clickURL string) (map[string]any, error) {
-	return s.notifyUserReq(notifyRequest{
-		AgentID:  agentID,
-		Title:    title,
-		Message:  message,
-		Priority: priority,
-		ClickURL: clickURL,
-	})
+func normalizeNotifyPriority(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "default", "normal":
+		return "default"
+	case "low", "high", "urgent", "max":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "default"
+	}
 }
 
-func (s *Server) notifyUserReq(nr notifyRequest) (map[string]any, error) {
-	title := strings.Join(strings.Fields(nr.Title), " ")
-	message := strings.Join(strings.Fields(nr.Message), " ")
-	if title == "" || message == "" {
-		return nil, &apiErr{400, "invalid_request", "title and message are required", "", false}
-	}
-	if len(title) > 120 {
-		title = store.Clip(title, 120)
-	}
-	if len(message) > 500 {
-		message = store.Clip(message, 500)
-	}
-	priority := strings.ToLower(strings.TrimSpace(nr.Priority))
-	switch priority {
-	case "", "default", "normal":
-		priority = "default"
-	case "low", "high", "urgent", "max":
-	default:
-		priority = "default"
-	}
-	clickURL := ResolveNotifyDeepLink(nr.Harness, nr.ThreadID, nr.CaseID, nr.ClickURL, s.notifyBaseURL())
+func breaksThroughQuietHours(priority string) bool {
+	return priority == "urgent" || priority == "max"
+}
 
-	cfg := s.loadNotifyConfig()
-	channels := []string{}
-	errs := []string{}
+// deliverAlertNow sends a pre-normalized alert immediately over configured channels.
+func (s *Server) deliverAlertNow(title, message, priority, harness, clickURL string, cfg notifyConfig) (channels []string, errs []string) {
+	channels = []string{}
+	errs = []string{}
 
 	if cfg.MacOS {
 		// Pass title and message as argv to AppleScript so quotes/backslashes never inject code.
@@ -213,7 +312,7 @@ end run`
 			if clickURL != "" {
 				req.Header.Set("Click", clickURL)
 				actions := "view, Open thread, " + clickURL
-				lh := strings.ToLower(strings.TrimSpace(nr.Harness))
+				lh := strings.ToLower(strings.TrimSpace(harness))
 				if (lh == "antigravity" || lh == "antigravity-app" || lh == "antigravity-cli" || lh == "agy") && clickURL != "antigravity://open" {
 					actions += "; view, Open Antigravity, antigravity://open"
 				}
@@ -233,7 +332,84 @@ end run`
 			}
 		}
 	}
+	return channels, errs
+}
 
+// notifyUser sends a native macOS Notification Center alert and, when configured, an ntfy push notification.
+func (s *Server) notifyUser(agentID, title, message, priority, clickURL string) (map[string]any, error) {
+	return s.notifyUserReq(notifyRequest{
+		AgentID:  agentID,
+		Title:    title,
+		Message:  message,
+		Priority: priority,
+		ClickURL: clickURL,
+	})
+}
+
+func (s *Server) notifyUserReq(nr notifyRequest) (map[string]any, error) {
+	title := strings.Join(strings.Fields(nr.Title), " ")
+	message := strings.Join(strings.Fields(nr.Message), " ")
+	if title == "" || message == "" {
+		return nil, &apiErr{400, "invalid_request", "title and message are required", "", false}
+	}
+	if len(title) > 120 {
+		title = store.Clip(title, 120)
+	}
+	if len(message) > 500 {
+		message = store.Clip(message, 500)
+	}
+	priority := normalizeNotifyPriority(nr.Priority)
+	clickURL := ResolveNotifyDeepLink(nr.Harness, nr.ThreadID, nr.CaseID, nr.ClickURL, s.notifyBaseURL())
+	cfg := s.loadNotifyConfig()
+
+	// Quiet-hours deferral: non-urgent alerts queue durably in SQLite until quiet hours end.
+	if !nr.BypassQuietHours && !breaksThroughQuietHours(priority) {
+		if enabled, start, end := cfg.quietHours(); enabled {
+			now := s.now()
+			if quiet, deliverAt := inQuietHours(now, start, end); quiet {
+				row, dedup, err := s.S.EnqueueAlert(store.QueuedAlert{
+					AgentID:   nr.AgentID,
+					Title:     title,
+					Message:   message,
+					Priority:  priority,
+					ClickURL:  clickURL,
+					Harness:   strings.TrimSpace(nr.Harness),
+					ThreadID:  strings.TrimSpace(nr.ThreadID),
+					CaseID:    strings.TrimSpace(nr.CaseID),
+					Reason:    "quiet_hours",
+					DeliverAt: store.Stamp(deliverAt),
+					CreatedAt: store.Stamp(now),
+				})
+				if err != nil {
+					return nil, &apiErr{500, "notify_queue_failed", err.Error(), "check database write permissions and retry", true}
+				}
+				s.S.Log("info", "notify", "user alert queued for quiet hours", map[string]any{
+					"agent":        nr.AgentID,
+					"alert_id":     row.ID,
+					"priority":     priority,
+					"has_link":     clickURL != "",
+					"deliver_at":   deliverAt.Format(time.RFC3339),
+					"deduplicated": dedup,
+				})
+				res := map[string]any{
+					"ok":         true,
+					"queued":     true,
+					"reason":     "quiet_hours",
+					"alert_id":   row.ID,
+					"deliver_at": deliverAt.Format(time.RFC3339),
+				}
+				if dedup {
+					res["deduplicated"] = true
+				}
+				if clickURL != "" {
+					res["click_url"] = clickURL
+				}
+				return res, nil
+			}
+		}
+	}
+
+	channels, errs := s.deliverAlertNow(title, message, priority, nr.Harness, clickURL, cfg)
 	s.S.Log(map[bool]string{true: "info", false: "warn"}[len(channels) > 0], "notify", "user notified",
 		map[string]any{"agent": nr.AgentID, "channels": channels, "priority": priority, "has_link": clickURL != "", "errors": len(errs)})
 	if len(channels) == 0 && len(errs) > 0 {
@@ -249,10 +425,113 @@ end run`
 	return res, nil
 }
 
+func notifyRetryBackoff(attempts int) time.Duration {
+	steps := []time.Duration{
+		1 * time.Minute,
+		5 * time.Minute,
+		15 * time.Minute,
+		30 * time.Minute,
+		60 * time.Minute,
+	}
+	if attempts < 0 {
+		attempts = 0
+	}
+	if attempts >= len(steps) {
+		return steps[len(steps)-1]
+	}
+	return steps[attempts]
+}
+
+// FlushQueuedAlerts delivers due queued alerts once quiet hours end.
+func (s *Server) FlushQueuedAlerts(now time.Time) (sent, failed int) {
+	return s.FlushQueuedAlertsForce(now, false)
+}
+
+// FlushQueuedAlertsForce delivers queued alerts. When force is false, it skips while inside quiet
+// hours and respects retry backoff; when force is true, it immediately delivers all queued alerts.
+func (s *Server) FlushQueuedAlertsForce(now time.Time, force bool) (sent, failed int) {
+	s.notifyFlushMu.Lock()
+	defer s.notifyFlushMu.Unlock()
+
+	cfg := s.loadNotifyConfig()
+	enabled, start, end := cfg.quietHours()
+	quiet := false
+	if enabled {
+		quiet, _ = inQuietHours(now, start, end)
+	}
+	if !force && quiet {
+		return 0, 0
+	}
+
+	var candidates []store.QueuedAlert
+	if force {
+		candidates = s.S.ListQueuedAlerts("queued", 50)
+	} else {
+		// Outside quiet hours: deliver any due alert AND any quiet_hours alert whose window ended
+		// (even if the user shortened or disabled quiet hours after it was queued), while still
+		// honoring retry backoff (next_try).
+		allQueued := s.S.ListQueuedAlerts("queued", 50)
+		nowStamp := store.Stamp(now)
+		for _, a := range allQueued {
+			if a.NextTry != "" && a.NextTry > nowStamp {
+				continue
+			}
+			if a.DeliverAt <= nowStamp || a.Reason == "quiet_hours" {
+				candidates = append(candidates, a)
+			}
+		}
+	}
+
+	for _, a := range candidates {
+		clickURL := ResolveNotifyDeepLink(a.Harness, a.ThreadID, a.CaseID, a.ClickURL, s.notifyBaseURL())
+		channels, errs := s.deliverAlertNow(a.Title, a.Message, normalizeNotifyPriority(a.Priority), a.Harness, clickURL, cfg)
+		if len(channels) > 0 || len(errs) == 0 {
+			if s.S.MarkAlertSent(a.ID, channels, now) {
+				sent++
+				s.S.Log("info", "notify", "queued alert delivered", map[string]any{
+					"alert_id": a.ID,
+					"agent":    a.AgentID,
+					"channels": channels,
+					"priority": a.Priority,
+					"has_link": clickURL != "",
+					"errors":   len(errs),
+				})
+			}
+			continue
+		}
+		failed++
+		nextTry := now.Add(notifyRetryBackoff(a.Attempts))
+		permanent := s.S.MarkAlertRetry(a.ID, strings.Join(errs, "; "), notifyMaxAttempts, nextTry)
+		s.S.Log("warn", "notify", "queued alert delivery failed", map[string]any{
+			"alert_id":  a.ID,
+			"agent":     a.AgentID,
+			"attempts":  a.Attempts + 1,
+			"permanent": permanent,
+		})
+	}
+	return sent, failed
+}
+
+// StartNotifyFlusher performs a startup catch-up flush and then periodically flushes due queued alerts
+// once quiet hours end.
+func (s *Server) StartNotifyFlusher(stop <-chan struct{}) {
+	s.FlushQueuedAlerts(s.now())
+	t := time.NewTicker(notifyFlushInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			s.FlushQueuedAlerts(s.now())
+		}
+	}
+}
+
 // notifyAPI is GET/POST /v1/notify: read/update alert settings, or send an admin alert when title+message are provided.
 func (s *Server) notifyAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		writeJSON(w, 200, s.loadNotifyConfig())
+		writeJSON(w, 200, s.notifyStatus(s.loadNotifyConfig(), s.now()))
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -262,16 +541,20 @@ func (s *Server) notifyAPI(w http.ResponseWriter, r *http.Request) {
 	in := body(r)
 	_, hasNtfy := in["ntfy_url"]
 	_, hasMacOS := in["macos"]
-	if !hasNtfy && !hasMacOS && (in["title"] != "" || in["message"] != "") {
+	_, hasQH := in["quiet_hours_enabled"]
+	_, hasQS := in["quiet_start"]
+	_, hasQE := in["quiet_end"]
+	if !hasNtfy && !hasMacOS && !hasQH && !hasQS && !hasQE && (in["title"] != "" || in["message"] != "") {
 		res, err := s.notifyUserReq(notifyRequest{
-			AgentID:  "admin",
-			Title:    in["title"],
-			Message:  in["message"],
-			Priority: in["priority"],
-			ClickURL: in["click_url"],
-			Harness:  in["harness"],
-			ThreadID: in["thread_id"],
-			CaseID:   in["case_id"],
+			AgentID:          "admin",
+			Title:            in["title"],
+			Message:          in["message"],
+			Priority:         in["priority"],
+			ClickURL:         in["click_url"],
+			Harness:          in["harness"],
+			ThreadID:         in["thread_id"],
+			CaseID:           in["case_id"],
+			BypassQuietHours: in["bypass_quiet_hours"] == "true" || in["bypass_quiet_hours"] == "1",
 		})
 		if err != nil {
 			writeErr(w, err)
@@ -292,12 +575,41 @@ func (s *Server) notifyAPI(w http.ResponseWriter, r *http.Request) {
 	if v, ok := in["macos"]; ok {
 		cfg.MacOS = v != "false" && v != "0"
 	}
+	if v, ok := in["quiet_hours_enabled"]; ok {
+		cfg.QuietHoursEnabled = boolPtr(v != "false" && v != "0")
+	}
+	if v, ok := in["quiet_start"]; ok {
+		h, m, ok := parseClockHHMM(v)
+		if !ok {
+			fail(w, 400, "quiet_start must be HH:MM (24-hour local time)", "example: 22:00")
+			return
+		}
+		cfg.QuietStart = fmt.Sprintf("%02d:%02d", h, m)
+	}
+	if v, ok := in["quiet_end"]; ok {
+		h, m, ok := parseClockHHMM(v)
+		if !ok {
+			fail(w, 400, "quiet_end must be HH:MM (24-hour local time)", "example: 08:00")
+			return
+		}
+		cfg.QuietEnd = fmt.Sprintf("%02d:%02d", h, m)
+	}
+	if cfg.QuietStart == cfg.QuietEnd {
+		fail(w, 400, "quiet_start and quiet_end must differ", "set quiet_hours_enabled=false to disable quiet hours")
+		return
+	}
 	s.S.SetJSON("notify.config", cfg)
-	s.S.Log("info", "notify", "notification settings saved", map[string]any{"macos": cfg.MacOS, "ntfy_configured": cfg.NtfyURL != ""})
-	writeJSON(w, 200, cfg)
+	enabled, start, end := cfg.quietHours()
+	s.S.Log("info", "notify", "notification settings saved", map[string]any{
+		"macos":               cfg.MacOS,
+		"ntfy_configured":     cfg.NtfyURL != "",
+		"quiet_hours_enabled": enabled,
+		"quiet_window":        start + "-" + end,
+	})
+	writeJSON(w, 200, s.notifyStatus(cfg, s.now()))
 }
 
-// notifyTest is POST /v1/notify/test: sends one local test alert through configured channels.
+// notifyTest is POST /v1/notify/test: sends one local test alert through configured channels (always bypasses quiet hours).
 func (s *Server) notifyTest(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		fail(w, 405, "use POST", "")
@@ -305,18 +617,63 @@ func (s *Server) notifyTest(w http.ResponseWriter, r *http.Request) {
 	}
 	in := body(r)
 	res, err := s.notifyUserReq(notifyRequest{
-		AgentID:  "admin",
-		Title:    firstNonEmpty(in["title"], "Landline test"),
-		Message:  firstNonEmpty(in["message"], "Notifications from Landline are working."),
-		Priority: firstNonEmpty(in["priority"], "default"),
-		ClickURL: in["click_url"],
-		Harness:  in["harness"],
-		ThreadID: in["thread_id"],
-		CaseID:   in["case_id"],
+		AgentID:          "admin",
+		Title:            firstNonEmpty(in["title"], "Landline test"),
+		Message:          firstNonEmpty(in["message"], "Notifications from Landline are working."),
+		Priority:         firstNonEmpty(in["priority"], "default"),
+		ClickURL:         in["click_url"],
+		Harness:          in["harness"],
+		ThreadID:         in["thread_id"],
+		CaseID:           in["case_id"],
+		BypassQuietHours: true,
 	})
 	if err != nil {
 		fail(w, 502, err.Error(), "check macOS Notifications or the ntfy URL")
 		return
 	}
 	writeJSON(w, 200, res)
+}
+
+// notifyQueueAPI is GET/DELETE /v1/notify/queue: inspect queued/recent alerts or cancel a queued alert by ?id=...
+func (s *Server) notifyQueueAPI(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		state := strings.TrimSpace(r.URL.Query().Get("state"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+		alerts := s.S.ListQueuedAlerts(state, limit)
+		writeJSON(w, 200, map[string]any{
+			"alerts":       alerts,
+			"queued_count": s.S.CountQueuedAlerts(),
+		})
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			fail(w, 400, "id query parameter is required", "pass ?id=<alert_id>")
+			return
+		}
+		ok := s.S.CancelQueuedAlert(id)
+		writeJSON(w, 200, map[string]any{"ok": ok, "id": id, "queued_count": s.S.CountQueuedAlerts()})
+	default:
+		fail(w, 405, "use GET or DELETE", "")
+	}
+}
+
+// notifyFlushAPI is POST /v1/notify/flush: triggers queued alert delivery immediately.
+func (s *Server) notifyFlushAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, 405, "use POST", "")
+		return
+	}
+	in := body(r)
+	force := in["force"] == "true" || in["force"] == "1"
+	sent, failed := s.FlushQueuedAlertsForce(s.now(), force)
+	writeJSON(w, 200, map[string]any{
+		"ok":           true,
+		"sent":         sent,
+		"failed":       failed,
+		"queued_count": s.S.CountQueuedAlerts(),
+	})
 }

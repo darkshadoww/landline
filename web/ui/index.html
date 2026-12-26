@@ -3511,12 +3511,34 @@ async function loadNotify(){
   const box=$("#notifyBox"); if(!box) return;
   try{
     const cfg=await api("/v1/notify");
+    const qOn=cfg.quiet_hours_enabled!==false;
+    const qStart=cfg.quiet_start||"22:00";
+    const qEnd=cfg.quiet_end||"08:00";
+    const qDet=qOn?`${qStart}–${qEnd}${cfg.queued_count?` · ${cfg.queued_count} queued`:""}`:"Off";
     box.innerHTML=`<div class="row"><span class="lamp ${cfg.macos?"ok":""}"></span><span class="lbl">macOS alerts</span><span class="det">${cfg.macos?"On":"Off"}</span><span class="seg">${[["true","On"],["false","Off"]].map(([v,l])=>`<button type="button" data-ntf-mac="${v}" class="${String(!!cfg.macos)===v?"on":""}">${l}</button>`).join("")}</span></div>
+      <div class="row" style="margin-top:8px"><span class="lamp ${qOn?"ok":""}"></span><span class="lbl">Quiet hours</span><span class="det">${esc(qDet)}</span><span class="seg">${[["true","On"],["false","Off"]].map(([v,l])=>`<button type="button" data-ntf-qh="${v}" class="${String(qOn)===v?"on":""}">${l}</button>`).join("")}</span></div>
+      <form id="ntfQhF" class="row" style="margin-top:6px"><span class="lbl">Quiet window</span><input id="ntfQs" type="time" value="${esc(qStart)}" style="margin:0 6px 0 8px"><span>to</span><input id="ntfQe" type="time" value="${esc(qEnd)}" style="margin:0 8px 0 6px"><button class="kill">Save</button>${cfg.queued_count?`<button type="button" class="kill" id="ntfFlush" style="margin-left:6px">Deliver now (${cfg.queued_count})</button>`:""}</form>
       <form id="ntfF" class="row" style="margin-top:8px"><span class="lbl">ntfy URL</span><input id="ntfUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://ntfy.sh/your-private-topic (optional)" value="${esc(cfg.ntfy_url||"")}" style="flex:1;margin:0 8px"><button class="kill primary">Save</button><button type="button" class="kill" id="ntfTest">Test</button></form>`;
     box.querySelectorAll("[data-ntf-mac]").forEach(b=>b.onclick=async()=>{
       try{await api("/v1/notify","POST",{macos:b.dataset.ntfMac});$("#notifyOut").innerHTML="";loadNotify();toast("Saved")}
       catch(err){$("#notifyOut").innerHTML=errOut(err)}
     });
+    box.querySelectorAll("[data-ntf-qh]").forEach(b=>b.onclick=async()=>{
+      try{await api("/v1/notify","POST",{quiet_hours_enabled:b.dataset.ntfQh});$("#notifyOut").innerHTML="";loadNotify();toast("Saved")}
+      catch(err){$("#notifyOut").innerHTML=errOut(err)}
+    });
+    $("#ntfQhF").onsubmit=async e=>{
+      e.preventDefault();
+      try{await api("/v1/notify","POST",{quiet_start:$("#ntfQs").value.trim(),quiet_end:$("#ntfQe").value.trim()});$("#notifyOut").innerHTML="";loadNotify();toast("Quiet hours saved")}
+      catch(err){$("#notifyOut").innerHTML=errOut(err)}
+    };
+    if($("#ntfFlush")){
+      $("#ntfFlush").onclick=async()=>{
+        $("#notifyOut").innerHTML=busyLine("Delivering queued alerts…");
+        try{const r=await api("/v1/notify/flush","POST",{force:"true"});$("#notifyOut").innerHTML=line("ok",`Delivered ${r.sent||0} queued alert(s)`);loadNotify()}
+        catch(err){$("#notifyOut").innerHTML=errOut(err)}
+      };
+    }
     $("#ntfF").onsubmit=async e=>{
       e.preventDefault();
       try{await api("/v1/notify","POST",{ntfy_url:$("#ntfUrl").value.trim()});$("#notifyOut").innerHTML="";loadNotify();toast("Notification settings saved")}

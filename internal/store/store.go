@@ -85,6 +85,14 @@ CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
 CREATE TABLE IF NOT EXISTS event_acks(agent_id TEXT, seq INTEGER, outcome TEXT, note TEXT, at TEXT, PRIMARY KEY(agent_id,seq));
 CREATE TABLE IF NOT EXISTS archive_log(id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT, seq INTEGER, account TEXT, message_id TEXT, at TEXT, result TEXT,
   UNIQUE(account,message_id));
+CREATE TABLE IF NOT EXISTS queued_alerts(
+  id TEXT PRIMARY KEY, agent_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, message TEXT NOT NULL,
+  priority TEXT NOT NULL DEFAULT 'default', click_url TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '',
+  thread_id TEXT NOT NULL DEFAULT '', case_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT 'quiet_hours',
+  deliver_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
+  next_try TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '', channels TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_queued_alerts_state_deliver ON queued_alerts(state, deliver_at);
 `
 
 func Open() (*Store, error) {

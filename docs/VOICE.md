@@ -26,8 +26,8 @@ By default (`routing_mode: "inbox"`), every spoken prompt is delivered to your *
 - **Works with any inbox harness:** Landline resolves whichever connected agent hosts your inbox (Antigravity, Codex, Claude Code, OpenAI Dots, Muse, Grok Bot, or a custom webhook) and wakes it over its native channel. You can also pin a specific inbox agent on the Mac **iPhone** tab.
 - **Same event-driven routing intelligence:** Your Landline inbox agent reuses the exact same `Procedure` and `threads_search` / `thread_read` routing logic it uses for incoming texts and emails:
   1. **Existing thread matches:** ALWAYS route the cleaned prompt into the existing owning active thread (`thread_send`, delivered immediately even if the thread is busy).
-  2. **Small task:** Handle quick single-turn checks, replies, or actions directly inside the Landline inbox thread.
-  3. **Big task:** Spawn a brand-new visible thread (`thread_create`) for multi-step, multi-day, or multi-turn work (or hand off to another connected agent via `agent_send`).
+  2. **Small quick task:** Handle inside the Landline inbox thread ONLY for quick single-turn checks, replies, or actions with no logins, waits, or retries (so non-trivial work never gets lost in busy inbox traffic).
+  3. **Anything else (dedicated thread + persistence):** Spawn a brand-new visible thread (`thread_create`) for any task involving logins/2FA, research, multi-step work, waiting on user action, retries, or multi-day follow-up (or hand off via `agent_send`). Never give up on user prompts blocked on sign-in, 2FA push, or user action: persist state, sleep via a wake/retry timer, send follow-up reminders, retry signing in, and keep going until done.
 - **Never spam-filtered:** Authenticated `source="voice"` events bypass Landline's pre-triage noise filter gate (`GATE-*.md`) and carry `sender_trust: "authenticated_user_voice"`.
 - **Direct overrides anytime:** Tap the target pill in the iOS app to speak directly into a specific active thread across apps, start a `New thread`, pick another connected agent, or switch to the optional `Direct fast router` (`routing_mode: "direct"`).
 

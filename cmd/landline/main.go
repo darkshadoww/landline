@@ -511,6 +511,7 @@ func serve() {
 	srv.Updater = updater.New(s, api.Version, api.BuildCommit, api.BuildTime)
 	go srv.Updater.RunLoop(stop)
 	go srv.StartTelemetryLoop(stop)
+	go srv.StartNotifyFlusher(stop)
 	tunnel := &ingress.Supervisor{S: s, Addr: addr()}
 	tunnelDone := make(chan struct{})
 	go func() { tunnel.Run(stop); close(tunnelDone) }()

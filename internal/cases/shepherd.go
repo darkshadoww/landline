@@ -908,7 +908,8 @@ func (sh *Shepherd) triggerPendingDiagnoses(ctx context.Context, cfg Config) int
 
 func (sh *Shepherd) deliverPendingNotifications(ctx context.Context, cfg Config, now time.Time) int {
 	since24 := Stamp(now.Add(-24 * time.Hour))
-	dayStart := Stamp(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC))
+	locNow := now.In(time.Local)
+	dayStart := Stamp(time.Date(locNow.Year(), locNow.Month(), locNow.Day(), 0, 0, 0, 0, time.Local).UTC())
 	maxNonP0 := cfg.MaxNonP0PerDay
 	if maxNonP0 <= 0 {
 		maxNonP0 = 3

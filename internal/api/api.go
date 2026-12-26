@@ -91,6 +91,9 @@ type Server struct {
 	Updater       *updater.Manager
 	telemetryMu   sync.Mutex
 	Telemetry     *telemetry.Manager
+	notifyFlushMu sync.Mutex
+	// Now overrides time.Now for deterministic clock-dependent logic (such as quiet-hours alert queueing tests).
+	Now func() time.Time
 	// Quit stops the daemon after a reset was answered. bootout says that the launchd job is this instance's. Optional.
 	Quit func(bootout bool)
 }

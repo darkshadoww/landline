@@ -246,7 +246,7 @@ func formatUserPromptWake(batch store.Batch, events []store.Event) string {
 	if dispID != "" {
 		meta = fmt.Sprintf("dispatch: %s | batch: %s", dispID, batch.ID)
 	}
-	footer := fmt.Sprintf("[%s — Direct user voice instruction. Full prompt is above; skip rules_read/batch_read and act right away (assume the user rarely reads this inbox thread, so fire and forget without callbacks when routing): always route to an existing owning thread if one exists (thread_send), handle small tasks in this thread, or create a new thread (thread_create, fire-and-forget) for big multi-day or multi-turn tasks. Call voice_learn(heard, intended, dispatch_id) only if you spot an obvious transcription error, then call batch_ack(%q).]", meta, batch.ID)
+	footer := fmt.Sprintf("[%s — Direct user voice instruction. Full prompt is above; skip rules_read/batch_read and act right away (assume the user rarely reads this inbox thread, so fire and forget without callbacks when routing): always route to an existing owning thread if one exists (thread_send); handle inside this busy inbox thread ONLY if it is a small quick single-turn task with no logins or waits; otherwise create a new dedicated visible thread (thread_create, fire-and-forget) so it is never lost. Never give up on user prompts: if blocked on sign-in, 2FA push, or user action (the user may take time to respond), persist state, sleep via a wake/retry timer, wake up, send another reminder, retry signing in, and keep going until finished. Call voice_learn(heard, intended, dispatch_id) only if you spot an obvious transcription error, then call batch_ack(%q).]", meta, batch.ID)
 	return "USER_PROMPT:\n" + strings.Join(bodyParts, "\n\n") + "\n\n" + footer
 }
 

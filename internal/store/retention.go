@@ -150,6 +150,8 @@ func (s *Store) Prune(retentionDays int) (PruneResult, error) {
 	}
 	// 5. Expired OAuth tokens. Active tokens and non-expired revocation markers are never touched.
 	s.exec("DELETE FROM oauth_tokens WHERE expires_at<?", Now())
+	// 6. Finished queued alerts older than retention cutoff. Pending queued alerts are never pruned.
+	s.PruneOldAlerts(cutoff)
 	r.FreedPages = s.vacuum(vacuumPages)
 	return r, nil
 }

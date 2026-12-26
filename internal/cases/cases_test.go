@@ -1392,6 +1392,20 @@ func TestVerifyCloseWithFYIAndDigestAndWorkspaceSummary(t *testing.T) {
 		t.Fatalf("expected digest deferred during quiet hours, got rep=%+v err=%v", repNight, err)
 	}
 
+	// At 08:01 next morning local, Shepherd flushes both the deferred night digest and the prior day's capped FYI
+	// (because local midnight crossed and quiet hours ended).
+	clock = time.Date(2026, 12, 18, 8, 1, 0, 0, time.Local)
+	repMorning, err := sh.Tick(context.Background())
+	if err != nil || repMorning.NotificationsSent != 2 {
+		t.Fatalf("expected 2 deferred notifications flushed at 08:01 local, got rep=%+v err=%v", repMorning, err)
+	}
+	var chSecondMorning, chNightMorning string
+	_ = st.DB.QueryRow(`SELECT delivered_channel FROM notifications WHERE story_hash='fyi:second'`).Scan(&chSecondMorning)
+	_ = st.DB.QueryRow(`SELECT delivered_channel FROM notifications WHERE story_hash='digest:2026-12-17-night'`).Scan(&chNightMorning)
+	if chSecondMorning != "landline_notify_user" || chNightMorning != "landline_notify_user" {
+		t.Fatalf("expected both deferred notifications delivered at 08:01, got second=%q night=%q", chSecondMorning, chNightMorning)
+	}
+
 	// 2. Verify ReadCaseSummary + traversal rejection + BuildJobsSummary + ListRecentActivity.
 	if _, err := st.ReadCaseSummary("../etc"); err == nil {
 		t.Fatalf("expected ReadCaseSummary to reject path traversal")
