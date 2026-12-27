@@ -329,36 +329,36 @@ jobs:
         run: |
           if [[ "$HAS_DIST_CERT" != "true" && -n "${ASC_KEY_PATH:-}" && -f "${ASC_KEY_PATH:-}" ]]; then
             python3 - <<'PY' || true
-            import base64, json, os, subprocess, time, urllib.error, urllib.request
-            key_id = os.environ["APPLE_ASC_KEY_ID"]
-            issuer_id = os.environ["APPLE_ASC_ISSUER_ID"]
-            kp = os.environ["ASC_KEY_PATH"]
-            def b64u(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-            def token():
-                hdr = b64u(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}, separators=(",", ":")).encode())
-                pay = b64u(json.dumps({"iss": issuer_id, "iat": int(time.time()) - 10, "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"}, separators=(",", ":")).encode())
-                der = subprocess.check_output(["/usr/bin/openssl", "dgst", "-sha256", "-sign", kp], input=f"{hdr}.{pay}".encode())
-                idx = 2 if der[1] < 0x80 else 2 + (der[1] & 0x7f)
-                rlen = der[idx + 1]; r = int.from_bytes(der[idx + 2:idx + 2 + rlen], "big")
-                idx += 2 + rlen; slen = der[idx + 1]; s = int.from_bytes(der[idx + 2:idx + 2 + slen], "big")
-                return f"{hdr}.{pay}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
-            def api(method, path):
-                req = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
-                    headers={"Authorization": "Bearer " + token()})
-                try:
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        raw = resp.read().decode()
-                        return resp.status, (json.loads(raw) if raw else {})
-                except urllib.error.HTTPError as e:
-                    return e.code, {}
-            code, res = api("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=200")
-            if code == 200:
-                for c in res.get("data", []):
-                    attrs = c.get("attributes", {})
-                    name = f"{attrs.get('name', '')} {attrs.get('displayName', '')}".lower()
-                    if "created via api" in name:
-                        api("DELETE", f"/v1/certificates/{c['id']}")
-            PY
+          import base64, json, os, subprocess, time, urllib.error, urllib.request
+          key_id = os.environ["APPLE_ASC_KEY_ID"]
+          issuer_id = os.environ["APPLE_ASC_ISSUER_ID"]
+          kp = os.environ["ASC_KEY_PATH"]
+          def b64u(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+          def token():
+              hdr = b64u(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}, separators=(",", ":")).encode())
+              pay = b64u(json.dumps({"iss": issuer_id, "iat": int(time.time()) - 10, "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"}, separators=(",", ":")).encode())
+              der = subprocess.check_output(["/usr/bin/openssl", "dgst", "-sha256", "-sign", kp], input=f"{hdr}.{pay}".encode())
+              idx = 2 if der[1] < 0x80 else 2 + (der[1] & 0x7f)
+              rlen = der[idx + 1]; r = int.from_bytes(der[idx + 2:idx + 2 + rlen], "big")
+              idx += 2 + rlen; slen = der[idx + 1]; s = int.from_bytes(der[idx + 2:idx + 2 + slen], "big")
+              return f"{hdr}.{pay}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
+          def api(method, path):
+              req = urllib.request.Request("https://api.appstoreconnect.apple.com" + path, method=method,
+                  headers={"Authorization": "Bearer " + token()})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      raw = resp.read().decode()
+                      return resp.status, (json.loads(raw) if raw else {})
+              except urllib.error.HTTPError as e:
+                  return e.code, {}
+          code, res = api("GET", "/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=200")
+          if code == 200:
+              for c in res.get("data", []):
+                  attrs = c.get("attributes", {})
+                  name = f"{attrs.get('name', '')} {attrs.get('displayName', '')}".lower()
+                  if "created via api" in name:
+                      api("DELETE", f"/v1/certificates/{c['id']}")
+          PY
           fi
           if [[ -n "${KEYCHAIN_PATH:-}" && -f "$KEYCHAIN_PATH" ]]; then
             security delete-keychain "$KEYCHAIN_PATH" || true
