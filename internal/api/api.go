@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/delty/landline/internal/awake"
+	"github.com/delty/landline/internal/browsergate"
 	"github.com/delty/landline/internal/contacts"
 	"github.com/delty/landline/internal/core"
 	"github.com/delty/landline/internal/imapsrc"
@@ -34,7 +35,7 @@ import (
 	"sort"
 )
 
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // BuildCommit and BuildTime are injected at build time via -ldflags.
 var (
@@ -86,9 +87,11 @@ type Server struct {
 	simMu         sync.Mutex
 	sim           *simState
 	simCancel     context.CancelFunc
-	voiceMu       sync.Mutex
-	voiceMgrCache *voice.Manager
-	updaterMu     sync.Mutex
+	voiceMu        sync.Mutex
+	voiceMgrCache  *voice.Manager
+	browserGateMu  sync.Mutex
+	browserGateMgr *browsergate.Manager
+	updaterMu      sync.Mutex
 	Updater       *updater.Manager
 	telemetryMu   sync.Mutex
 	Telemetry     *telemetry.Manager
@@ -237,6 +240,12 @@ func (s *Server) notifyPause() {
 		s.pauseCh = nil
 	}
 	s.pauseMu.Unlock()
+	s.browserGateMu.Lock()
+	mgr := s.browserGateMgr
+	s.browserGateMu.Unlock()
+	if mgr != nil {
+		mgr.CloseAll("paused")
+	}
 }
 
 func (s *Server) who(r *http.Request) *caller {
@@ -281,6 +290,7 @@ func (s *Server) Handler() http.Handler {
 	s.setupRoutes(mux)
 	s.oauthRoutes(mux)
 	s.manageRoutes(mux)
+	s.browserGateRoutes(mux)
 	s.casesRoutes(mux)
 	s.updateRoutes(mux)
 	s.telemetryRoutes(mux)

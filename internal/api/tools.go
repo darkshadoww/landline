@@ -46,9 +46,12 @@ func (s *Server) tools() []tool {
 		"email_label":       {"events:read", "email:read", "email:notify"},
 	}
 	destructive := map[string]bool{"message_send": true, "email_send": true, "contact_create": true}
-	localInbox := map[string]bool{"notify_user": true, "threads_search": true, "thread_read": true, "thread_send": true, "thread_create": true}
+	localInbox := map[string]bool{
+		"notify_user": true, "threads_search": true, "thread_read": true, "thread_send": true, "thread_create": true,
+		"browser_gate_open": true, "browser_gate_status": true, "browser_gate_close": true,
+	}
 	out := []tool{}
-	bases := s.baseTools()
+	bases := append(s.baseTools(), s.browserGateTools()...)
 	if s.lifelineFeatureEnabled() {
 		bases = append(bases, s.casesTools()...)
 	}

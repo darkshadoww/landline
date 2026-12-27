@@ -61,6 +61,7 @@ struct RootView: View {
         case .settings: SettingsView(session: session)
         case .threads: ActiveThreadsView(session: session)
         case .thread(let harness, let threadID): ThreadDetailView(session: session, harness: harness, threadID: threadID)
+        case .gate(let id): BrowserGateView(session: session, sessionID: id)
         case .dispatch(let id): DispatchDetailView(dispatchID: id)
         }
     }

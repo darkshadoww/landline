@@ -65,6 +65,13 @@ final class AppState {
             pendingShare = nil
             path = NavigationPath()
             path.append(AppRoute.thread(harness: harness, threadID: threadID))
+        case .gate(let id):
+            guard session != nil else { return }
+            pendingListen = false
+            pendingType = false
+            pendingShare = nil
+            path = NavigationPath()
+            path.append(AppRoute.gate(id: id))
         case .share(let payload):
             guard session != nil else { return }
             pendingListen = false

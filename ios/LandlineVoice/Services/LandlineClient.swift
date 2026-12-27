@@ -121,6 +121,20 @@ struct LandlineClient: Sendable {
         return envelope.thread
     }
 
+    // MARK: Browser Gate (authenticated)
+
+    func setBrowserGateEnabled(_ enabled: Bool) async throws -> BrowserGateConfigEnvelope {
+        try await send("PUT", "v1/voice/gate/config", json: ["enabled": enabled])
+    }
+
+    func doneBrowserGateSession(id: String) async throws {
+        let _: EmptyOK = try await send("POST", "v1/voice/gate/sessions/\(id)/done", json: [:])
+    }
+
+    func closeBrowserGateSession(id: String) async throws {
+        let _: EmptyOK = try await send("DELETE", "v1/voice/gate/sessions/\(id)", json: nil)
+    }
+
     // MARK: Dispatch
 
     func dispatches(limit: Int) async throws -> [Dispatch] {

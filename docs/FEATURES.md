@@ -99,3 +99,13 @@ See [docs/VOICE.md](./VOICE.md) for the complete Voice architecture, STT benchma
 - **Single Primary Inbox & multi-agent handoffs:** Connect as many AI agents as you use while designating **one Primary Inbox** for automatic event wakes; other connected agents stay on-demand and handoff-capable (`agent_send`).
 - **Live web chats (`skills/thread-watcher/`):** Bundled browser-tab watcher skill for web chats lacking a native connector (Discord, Microsoft Teams, Slack, Instagram, Messenger), used with judgment when active replies are expected.
 - **Local-first & open source:** All messages, transcripts, databases, and Keychain secrets stay on your Mac; optional minimal anonymous telemetry (10 count/version fields only, no PII, opt out anytime with `landline telemetry off` or `DO_NOT_TRACK=1`).
+
+---
+
+## 8. Browser Gate (`skills/browser-gate/`)
+
+Authenticated remote handoff for human-only browser verification steps (CAPTCHAs, Cloudflare challenges, 2FA/PIN prompts, macOS Passkey sheets):
+
+- **Opt-in & authenticated:** Disabled by default; toggle in Mac **Settings → Browser Gate**, iOS **Settings → Browser Gate**, or `landline browser-gate enable`. Streams only over `/v1/voice/gate/*` using your paired iPhone Bearer token (no unauthenticated public URL or extra Funnel port).
+- **Focused capture & native iPhone solver:** Bundled `landline-gate-driver` (ScreenCaptureKit + CGEvent, signed with `com.landline.app`) crops strictly to the active challenge widget (`Fit` / `Wide`) or macOS Passkey sheet — never unrestricted full-desktop sharing. Supports Direct drag, Trackpad + Hold-to-Drag for sliders, and automatic iOS numeric keypad (`.numberPad` + `.oneTimeCode`) for PIN/OTP fields.
+- **Strict TTL, auto-close & cross-harness callback:** Enforces short session TTLs (5 min default, 15 min max), auto-closes 3s after solved or 60s after disconnect, hard-closes on **Done**, **Revoke**, **Disable**, or `landline pause`, and wakes the originating agent thread automatically across **Antigravity**, **Claude Code**, and **Codex** via MCP tools (`browser_gate_open`, `browser_gate_status`, `browser_gate_close`).

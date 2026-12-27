@@ -12,6 +12,7 @@ final class SettingsModel {
     private(set) var vocab = Vocab()
     private(set) var loaded = false
     private(set) var controlInstalled = false
+    private(set) var notificationsGranted = false
     var error: LandlineError?
 
     init(session: PairedSession) {
@@ -43,6 +44,28 @@ final class SettingsModel {
     }
 
     var autoLearn: Bool { session.status?.config.autoLearn ?? true }
+    var browserGateEnabled: Bool { session.browserGateEnabled }
+    var activeGateSessions: [BrowserGateSessionInfo] { session.activeGateSessions }
+
+    func setBrowserGateEnabled(_ enabled: Bool) async {
+        do {
+            _ = try await session.client.setBrowserGateEnabled(enabled)
+            await session.refresh()
+            error = nil
+        } catch {
+            fail(error)
+        }
+    }
+
+    func refreshNotificationsPermission() async {
+        let s = await UNUserNotificationCenter.current().notificationSettings()
+        notificationsGranted = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+    }
+
+    func requestNotificationsPermission() async {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        notificationsGranted = granted
+    }
 
     var appVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
@@ -130,6 +153,7 @@ final class SettingsModel {
     func load() async {
         // The control query can take some seconds. It must not delay the vocabulary.
         Task { await refreshControl() }
+        Task { await refreshNotificationsPermission() }
         do {
             vocab = try await session.client.vocab()
             loaded = true

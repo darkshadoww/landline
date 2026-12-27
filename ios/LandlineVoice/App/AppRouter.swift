@@ -15,6 +15,7 @@ enum EntryAction: Equatable {
     case type
     case pair(url: String, code: String)
     case thread(harness: String, threadID: String)
+    case gate(id: String)
     case share(SharePayload)
 }
 
@@ -24,6 +25,7 @@ enum AppRoute: Hashable {
     case settings
     case threads
     case thread(harness: String, threadID: String)
+    case gate(id: String)
     case dispatch(String)
 }
 
@@ -129,6 +131,11 @@ final class AppRouter {
             let rawHarness = value("harness")
             let harness = rawHarness.isEmpty ? "antigravity-app" : rawHarness
             return .thread(harness: harness, threadID: threadID)
+        case "gate":
+            let items = parts.queryItems ?? []
+            let id = items.first { $0.name == "id" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !id.isEmpty else { return nil }
+            return .gate(id: id)
         case "share":
             let items = parts.queryItems ?? []
             let urls = items

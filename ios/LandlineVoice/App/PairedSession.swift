@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import UserNotifications
 
 /// Services and shared data for one pairing: the client, the offline queue, the audio capture,
 /// the connection lamp and the dispatch list. Injected through the environment.
@@ -36,6 +37,15 @@ final class PairedSession {
     @ObservationIgnored var onUnauthorized: (() -> Void)?
     @ObservationIgnored private var aliases: [String: String] = [:]
     @ObservationIgnored private var uploading: Set<String> = []
+    @ObservationIgnored private var notifiedGateIDs: Set<String> = []
+
+    var activeGateSessions: [BrowserGateSessionInfo] {
+        status?.browserGate?.activeSessions ?? []
+    }
+
+    var browserGateEnabled: Bool {
+        status?.browserGate?.enabled ?? false
+    }
 
     init(pairing: Pairing) {
         self.pairing = pairing
@@ -85,6 +95,7 @@ final class PairedSession {
             statusAt = Date()
             lamp = .connected
             upsert(fresh.recentDispatches)
+            notifyNewGateSessions(fresh.browserGate?.activeSessions ?? [])
             await flushPending()
         } catch {
             handle(error)
@@ -97,6 +108,24 @@ final class PairedSession {
             lamp = .connected
         } catch {
             handle(error)
+        }
+    }
+
+    private func notifyNewGateSessions(_ sessions: [BrowserGateSessionInfo]) {
+        for item in sessions where !notifiedGateIDs.contains(item.id) {
+            notifiedGateIDs.insert(item.id)
+            Task {
+                let center = UNUserNotificationCenter.current()
+                let settings = await center.notificationSettings()
+                guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "Verification needed"
+                content.body = "\(item.title) on your Mac. Tap to solve in Landline."
+                content.sound = .default
+                content.userInfo = ["gate_id": item.id]
+                let req = UNNotificationRequest(identifier: "landline.gate.\(item.id)", content: content, trigger: nil)
+                _ = try? await center.add(req)
+            }
         }
     }
 

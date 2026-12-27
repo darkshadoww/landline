@@ -28,6 +28,7 @@ The app accepts `https://` addresses. `http://127.0.0.1` and `http://localhost` 
 - `landline://listen` opens the app with the microphone on (plus an inline typing field that cancels voice if you start typing).
 - `landline://type` opens the app directly into the focused typing composer (no microphone).
 - `landline://pair?url=<url>&code=<6 digits>` pairs the app.
+- `landline://gate?id=<session_id>` opens an active Browser Gate verification session (CAPTCHA, 2FA/PIN, or macOS Passkey sheet) authenticated with the paired device token.
 - `landline://home` opens the app with no action. The Live Activity uses it.
 - `Listen` opens the app with the microphone on: Home Screen long press, Siri, the small Home Screen widget, the Lock Screen widget, and the `Listen` control (Action Button, Lock Screen corner, Control Center).
 - `Type` opens directly into the focused text composer: Home Screen long press, Siri ("Type to Landline"), Home Screen/Lock Screen widget, and `Type` control.

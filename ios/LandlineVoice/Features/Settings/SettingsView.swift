@@ -47,6 +47,7 @@ struct SettingsView: View {
                 termsSection
                 resetButtons.padding(.top, 10)
                 speechSection
+                browserGateSection
                 shortcutsSection
                 connectionSection
             }
@@ -244,6 +245,54 @@ struct SettingsView: View {
 
     private var autoLearnBinding: Binding<Bool> {
         Binding(get: { model.autoLearn }, set: { on in Task { await model.setAutoLearn(on) } })
+    }
+
+    private var browserGateBinding: Binding<Bool> {
+        Binding(get: { model.browserGateEnabled }, set: { on in Task { await model.setBrowserGateEnabled(on) } })
+    }
+
+    // MARK: Browser Gate
+
+    private var browserGateSection: some View {
+        VStack(spacing: 0) {
+            GroupHeader("Browser Gate").padding(.top, 8)
+            VStack(spacing: 0) {
+                SettingsRow(title: "Remote verification") {
+                    Toggle("Remote verification", isOn: browserGateBinding)
+                        .labelsHidden()
+                        .tint(LLColor.green)
+                }
+                DashedDivider()
+                Button {
+                    Task { await model.requestNotificationsPermission() }
+                } label: {
+                    SettingsRow(title: "App notifications") {
+                        Text(model.notificationsGranted ? "On" : "Enable")
+                            .font(.system(size: 15))
+                            .foregroundStyle(model.notificationsGranted ? LLColor.greenText : LLColor.amberText)
+                    }
+                }
+                .buttonStyle(RowPressStyle())
+                if let active = model.activeGateSessions.first {
+                    DashedDivider()
+                    Button {
+                        appState.path.append(AppRoute.gate(id: active.id))
+                    } label: {
+                        SettingsRow(title: active.title) {
+                            HStack(spacing: 5) {
+                                Text("Open")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .foregroundStyle(LLColor.greenText)
+                        }
+                    }
+                    .buttonStyle(RowPressStyle())
+                }
+            }
+            .llGroup()
+        }
     }
 
     // MARK: Shortcuts

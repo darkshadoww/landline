@@ -264,6 +264,62 @@ struct IOSUpdateInfo: Decodable, Equatable {
     var releaseUrl: String?
 }
 
+struct EmptyOK: Decodable {
+    var ok: Bool?
+}
+
+struct BrowserGatePermissions: Decodable, Equatable {
+    var driverFound: Bool?
+    var screenRecording: Bool?
+    var accessibility: Bool?
+}
+
+struct BrowserGateSessionInfo: Decodable, Identifiable, Equatable, Hashable {
+    var id: String
+    var pageId: Int?
+    var title: String
+    var status: String
+    var keyboardMode: String?
+    var createdAt: String?
+    var expiresAt: String?
+
+    var expiresDate: Date? { LLDate.parse(expiresAt) }
+}
+
+struct BrowserGateSummary: Decodable, Equatable {
+    var enabled: Bool
+    var defaultTtlSec: Int?
+    var activeSessions: [BrowserGateSessionInfo]
+    var activeCount: Int?
+    var permissions: BrowserGatePermissions?
+
+    enum CodingKeys: String, CodingKey { case enabled, defaultTtlSec, activeSessions, activeCount, permissions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        defaultTtlSec = try? c.decodeIfPresent(Int.self, forKey: .defaultTtlSec)
+        activeSessions = c.list(.activeSessions)
+        activeCount = try? c.decodeIfPresent(Int.self, forKey: .activeCount)
+        permissions = try? c.decodeIfPresent(BrowserGatePermissions.self, forKey: .permissions)
+    }
+}
+
+struct BrowserGateConfigEnvelope: Decodable {
+    var ok: Bool?
+    var permissions: BrowserGatePermissions?
+    var sessions: [BrowserGateSessionInfo]
+
+    enum CodingKeys: String, CodingKey { case ok, permissions, sessions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try? c.decodeIfPresent(Bool.self, forKey: .ok)
+        permissions = try? c.decodeIfPresent(BrowserGatePermissions.self, forKey: .permissions)
+        sessions = c.list(.sessions)
+    }
+}
+
 struct VoiceStatus: Decodable {
     var config: VoiceConfig
     var inboxAgent: InboxAgentInfo?
@@ -272,8 +328,9 @@ struct VoiceStatus: Decodable {
     var pairedDevices: [PairedDevice]
     var recentDispatches: [Dispatch]
     var iosUpdate: IOSUpdateInfo?
+    var browserGate: BrowserGateSummary?
 
-    enum CodingKeys: String, CodingKey { case config, inboxAgent, effectiveProvider, providers, pairedDevices, recentDispatches, iosUpdate }
+    enum CodingKeys: String, CodingKey { case config, inboxAgent, effectiveProvider, providers, pairedDevices, recentDispatches, iosUpdate, browserGate }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -284,6 +341,7 @@ struct VoiceStatus: Decodable {
         pairedDevices = c.list(.pairedDevices)
         recentDispatches = c.list(.recentDispatches)
         iosUpdate = try? c.decodeIfPresent(IOSUpdateInfo.self, forKey: .iosUpdate)
+        browserGate = try? c.decodeIfPresent(BrowserGateSummary.self, forKey: .browserGate)
     }
 }
 

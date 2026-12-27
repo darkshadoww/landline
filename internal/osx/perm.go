@@ -68,6 +68,8 @@ var settingsPanes = map[string]string{
 	"full_disk_access": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
 	"contacts":         "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts",
 	"automation":       "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+	"screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+	"accessibility":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
 }
 
 // SettingsURL is the System Settings address of one pane, or "" for an unknown name.
@@ -94,6 +96,8 @@ var tccServices = map[string]string{
 	"full_disk_access": "SystemPolicyAllFiles",
 	"contacts":         "AddressBook",
 	"automation":       "AppleEvents",
+	"screen_recording": "ScreenCapture",
+	"accessibility":    "Accessibility",
 }
 
 // TCCService is the tccutil name of one permission, or "" for an unknown name. It is never "All".

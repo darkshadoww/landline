@@ -324,6 +324,7 @@ func (s *Server) voiceStatus(w http.ResponseWriter, r *http.Request, c *caller) 
 		"has_ios_project":    findIOSXcodeProject() != "",
 		"ios_install":        currentIOSInstallStatus(),
 		"ios_update":         s.iosUpdateMetadata(),
+		"browser_gate":       s.browserGateSummary(r.Context()),
 	})
 }
 

@@ -25,6 +25,37 @@ struct HomeView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             topBar
+            if model.phase == .idle, let gate = session.activeGateSessions.first {
+                Button {
+                    appState.path.append(AppRoute.gate(id: gate.id))
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(LLColor.green)
+                            .frame(width: 8, height: 8)
+                        Text(gate.title)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(LLColor.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("Verify")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(LLColor.paper)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(LLColor.ink))
+                    }
+                    .padding(.leading, 12)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LLColor.green.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LLColor.green.opacity(0.45), lineWidth: 1.25))
+                }
+                .buttonStyle(PressScaleStyle(scale: 0.98))
+                .padding(.horizontal, metrics.canvasMargin)
+                .padding(.top, 4)
+                .accessibilityLabel("Open browser verification")
+            }
             if model.phase == .idle, session.settings.updateAvailable {
                 Button {
                     openURL(session.settings.testFlightURL)
@@ -127,7 +158,7 @@ struct HomeView: View {
             while !Task.isCancelled {
                 await session.refresh()
                 session.settings.notifyUpdateIfNeeded()
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(10))
             }
         }
         .onChange(of: appState.pendingListen) { _, _ in consumeEntryActions() }

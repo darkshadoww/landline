@@ -42,7 +42,7 @@ Your AI apps can write code, plan trips, and research anything — but they cann
   1. **Existing thread owns the topic** → route to that thread immediately (`thread_send`, delivered right away even if busy).
   2. **Small task** → handle directly inside the Landline inbox thread.
   3. **Big task (multi-day or multiple back-and-forths)** → spawn a dedicated new visible thread (`thread_create`, automatically visible in the app sidebar).
-- **Voice-first iPhone app + iOS Share Sheet on TestFlight (works while locked).** Press your Action Button, Lock Screen button/widget, Control Center, Home Screen widget, Back Tap, or Siri to speak short or long prompts — **even without unlocking your iPhone** — or tap **Type** (`Quick Type`) / start typing inside **Listen** (typing immediately stops and discards voice). Tap the iOS **Share** button from any app (Photos, Safari, Voice Memos, Files, X, YouTube, Mail, Notes, WhatsApp) to send photos, audio (auto-transcribed), videos, links, text, PDFs, and files straight to your Landline inbox or any active thread. Prompts stream over **Deepgram Nova-3**, route to whichever AI app hosts your Landline inbox, and automatically teach the transcription loop your vocabulary via `voice_learn` with zero manual editing.
+- **Voice-first iPhone app + iOS Share Sheet + Browser Gate on TestFlight (works while locked).** Press your Action Button, Lock Screen button/widget, Control Center, Home Screen widget, Back Tap, or Siri to speak short or long prompts — **even without unlocking your iPhone** — or tap **Type** (`Quick Type`) / start typing inside **Listen** (typing immediately stops and discards voice). Tap the iOS **Share** button from any app (Photos, Safari, Voice Memos, Files, X, YouTube, Mail, Notes, WhatsApp) to send photos, audio (auto-transcribed), videos, links, text, PDFs, and files straight to your Landline inbox or any active thread. Prompts stream over **Deepgram Nova-3**, route to whichever AI app hosts your Landline inbox, and automatically teach the transcription loop your vocabulary via `voice_learn` with zero manual editing. When a browser agent hits a human-only CAPTCHA, 2FA/PIN prompt, or macOS Passkey sheet, opt-in **Browser Gate** streams a focused, authenticated, short-TTL view straight into the Landline iPhone app and automatically wakes the waiting agent thread the moment you finish.
 - **Smart spam filtering.** An optional lightweight decision model screens out login codes, promos, reactions, and group chatter before waking your main agent — and safely auto-archives junk mail (`Send`, `Skip`, or `Skip + Archive`) regardless of attachments.
 - **Per-app permissions, your own rules, and auto-updates.** Every AI app gets its own OAuth/scoped token and Read/Send switches (**Send is off by default**). Plain-text rules (`INSTRUCTIONS.md` and `LEARNINGS.md`) control **Notify only**, **Assist**, or **Act automatically** mode. Both the Mac app and iPhone TestFlight app update automatically.
 - **100% local and open source.** Your messages, emails, calls, and contacts stay on your Mac. Secrets stay in macOS Keychain. An optional, minimal anonymous usage heartbeat can be disabled with one switch (see [Security and Privacy](#security-and-privacy)).
@@ -90,6 +90,7 @@ Read https://raw.githubusercontent.com/darkshadoww/landline/main/SETUP.md and he
    5. **iPhone:** Install **Landline Voice** via [TestFlight](https://testflight.apple.com/join/DXfap1Ku) and pair it in one QR scan (plus optional Deepgram Nova-3 API key).
    6. **Keep awake & Updates:** Optionally keep your Mac awake with a battery safety floor (5%–80%) and confirm **Automatic updates** is enabled.
    - **Web chats without a native connector (Discord, Teams, Slack, Instagram, Messenger):** This repo bundles the [`thread-watcher`](./skills/thread-watcher/SKILL.md) skill so your agents can watch active browser tabs with judgment and publish new replies into Landline (`landline events publish`).
+   - **Human-only browser challenges (CAPTCHAs, PINs, Passkey sheets):** Turn on **Settings → Browser Gate** (off by default) and use the bundled [`browser-gate`](./skills/browser-gate/SKILL.md) skill so any agent can hand off a focused, authenticated verification view to your paired Landline iPhone app.
 
 <details>
 <summary><strong>Prefer the CLI or building from source? (Developers)</strong></summary>
@@ -159,6 +160,14 @@ Tap the standard iOS **Share** button in any app and pick **Landline**:
 - Defaults to **Deepgram Nova-3 (Recommended)** for sub-second live WebSocket streaming and native `keyterm` biasing (even on 60+ second prompts), with **OpenAI GPT-4o Transcribe**, **Gemini 2.5 Flash**, and free **Apple On-Device** fallbacks. Paste your API key during setup in either the Mac **iPhone** tab or the iPhone app (**Settings → Speech → API key**) — keys are stored write-only in macOS Keychain.
 - **Zero manual editing required:** When your Landline inbox receives a `USER_PROMPT`, it compares the raw transcript against your active threads, workspaces, and contacts, silently fixes obvious speech-to-text mistakes, and calls `voice_learn(heard, intended, dispatch_id)` so future recordings hear the right word directly from audio.
 - **Inspect or reset anytime:** View every learned or manual term and correction rule (with hit counts and `Agent` / `Learned` / `Manual` badges), delete individual entries, click **Reset Learned**, or **Reset All** from either the iPhone **Settings** screen or the Mac **iPhone** tab.
+
+### 6. Browser Gate (solve CAPTCHAs, 2FA & Passkeys from iPhone)
+
+When a browser agent on your Mac hits a human-only CAPTCHA (sliders, Cloudflare Turnstile, Press & Hold, tile grids), a 2FA/PIN prompt, or a macOS Passkey sheet, it calls `browser_gate_open` (documented in [`skills/browser-gate/SKILL.md`](./skills/browser-gate/SKILL.md)):
+
+- **Authenticated through your paired iPhone:** Reuses Landline's existing paired-iPhone Bearer token over Landline's single ingress — zero extra ports or public unauthenticated URLs.
+- **Focused view & native controls:** Streams only the active widget (`Fit` / `Wide`) or macOS Passkey sheet at 20 fps with Direct tap/drag, Trackpad + Hold-to-Drag for tricky sliders, and automatic iOS numeric keypad for PIN/OTP inputs.
+- **Automatic cleanup & thread callback:** Opt-in and disabled by default (**Settings → Browser Gate** on Mac or iPhone), enforces a short TTL (5 min default, 15 min max), auto-closes 3s after solved or 60s idle, immediately revokes on **Done** / **Pause**, and wakes the originating agent thread across Antigravity, Claude Code, and Codex.
 
 <details>
 <summary><strong>Building the iOS app from source (Developers)</strong></summary>
@@ -266,6 +275,7 @@ Both the macOS app and the iOS companion app stay up to date automatically whene
 | `landline telemetry` | Inspect exact anonymous usage JSON or opt out (`on` / `off`) |
 | `landline doctor` | Diagnose permissions, tokens, tunnels, and print exact fixes |
 | `landline pause` / `landline resume` | Instant kill switch for all remote access, wakes, and sends |
+| `landline browser-gate <status\|enable\|disable\|sessions\|open\|close>` | Manage authenticated iPhone Browser Gate verification sessions |
 | `landline events tail` | Stream incoming events live |
 | `landline events publish --source ... --kind ... --text ...` | Publish a custom local event into Landline |
 | `landline reset` | Cleanly remove the daemon, LaunchAgent, Keychain items, MCP entries, and Gmail subscriptions |
@@ -289,6 +299,7 @@ Landline handles your most personal communications, so every boundary is enforce
   - **How to inspect or opt out:** Toggle **Anonymous usage stats** off in **Settings → Usage stats** (where you can also inspect the exact JSON payload), run `landline telemetry off`, or set `DO_NOT_TRACK=1` / `LANDLINE_TELEMETRY=0`.
 - **macOS & iOS Keychain:** OAuth refresh tokens, API keys, iPhone pairing tokens (`llv_...`), and the admin token live in Keychain — never in plaintext config files or logs.
 - **Per-agent least privilege:** Every agent gets its own scoped token. Tools outside an agent's scopes are hidden from `tools/list`. Paired iPhones can only access `/v1/voice/*` endpoints and cannot read your messages, emails, or admin settings.
+- **Browser Gate least-exposure remote verification:** Disabled by default (**Settings → Browser Gate**). Uses paired-iPhone Bearer auth over Landline's existing ingress (no separate unauthenticated Funnel port), crops to the active verification widget or Passkey sheet only (no unrestricted full-desktop stream), enforces a short TTL (5 min default, 15 min max), auto-closes on solve (3s) or idle disconnect (60s), kills all sessions immediately on `landline pause` or disable, and sends only opaque `landline://gate?id=<id>` alerts (zero hostnames or tokens).
 - **Mac-only admin plane:** The dashboard and `/v1/*` admin endpoints answer on localhost only and return `404` through any tunnel. New cloud agents require approval in a native macOS prompt on your Mac.
 - **Verified self-updates:** Automatic macOS updates verify SHA-256, strict Developer ID code signatures, TeamIdentifier match, and Apple notarization before replacing `Landline.app`.
 - **Safe sending:** Sending is **off by default** for every agent. When enabled, every outbound message uses an idempotency key (retries never double-send), obeys per-agent hourly rate limits, and is recorded in a local ledger.

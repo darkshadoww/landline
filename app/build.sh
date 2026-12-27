@@ -39,11 +39,20 @@ if [[ $MODE == --notarize || ${LANDLINE_UNIVERSAL:-0} == 1 ]]; then
   swiftc -O -target x86_64-apple-macos13.0 -o dist/LandlineApp-amd64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
   lipo -create -output "$OUT/Contents/MacOS/LandlineApp" dist/LandlineApp-arm64 dist/LandlineApp-amd64
   rm -f dist/LandlineApp-arm64 dist/LandlineApp-amd64
-  lipo -info bin/landline "$OUT/Contents/MacOS/LandlineApp"
+  GATE_FW=(-framework AppKit -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ScreenCaptureKit -framework ApplicationServices -framework UniformTypeIdentifiers)
+  swiftc -O -target arm64-apple-macos13.0 -o dist/gate-arm64 app/GateDriver/main.swift "${GATE_FW[@]}"
+  swiftc -O -target x86_64-apple-macos13.0 -o dist/gate-amd64 app/GateDriver/main.swift "${GATE_FW[@]}"
+  lipo -create -output bin/landline-gate-driver dist/gate-arm64 dist/gate-amd64
+  rm -f dist/gate-arm64 dist/gate-amd64
+  cp bin/landline-gate-driver "$OUT/Contents/MacOS/landline-gate-driver"
+  lipo -info bin/landline "$OUT/Contents/MacOS/LandlineApp" "$OUT/Contents/MacOS/landline-gate-driver"
 else
   go build -trimpath -ldflags "$LDFLAGS" -o bin/landline ./cmd/landline
   cp bin/landline "$OUT/Contents/MacOS/landline"
   swiftc -O -o "$OUT/Contents/MacOS/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+  GATE_FW=(-framework AppKit -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ScreenCaptureKit -framework ApplicationServices -framework UniformTypeIdentifiers)
+  swiftc -O -o bin/landline-gate-driver app/GateDriver/main.swift "${GATE_FW[@]}"
+  cp bin/landline-gate-driver "$OUT/Contents/MacOS/landline-gate-driver"
 fi
 [[ -f app/AppIcon.icns ]] && cp app/AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
 cat > "$OUT/Contents/Info.plist" <<P
@@ -84,7 +93,9 @@ sign(){ codesign --force --options runtime --timestamp --entitlements app/entitl
 # grants (Full Disk Access, Contacts, Automation) given to Landline.app apply to the daemon and
 # survive every automatic update. Standalone bin/landline keeps com.landline.cli.
 sign --identifier com.landline.cli bin/landline
+sign --identifier com.landline.app bin/landline-gate-driver
 sign --identifier com.landline.app "$OUT/Contents/MacOS/landline"
+sign --identifier com.landline.app "$OUT/Contents/MacOS/landline-gate-driver"
 sign --identifier com.landline.app "$OUT"
 
 step "verify signatures"

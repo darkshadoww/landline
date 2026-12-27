@@ -649,6 +649,10 @@ img.qr{width:220px;height:220px;image-rendering:pixelated;border:8px solid #fff;
         <div id="threadsBox"><div class="empty">Loading…</div></div>
         <div class="out" id="threadsOut"></div>
       </div>
+      <div class="card" id="browserGateCard"><h2>Browser Gate</h2>
+        <div id="browserGateBox"><div class="empty">Loading…</div></div>
+        <div class="out" id="browserGateOut"></div>
+      </div>
       <div class="card" id="retCard" hidden><h2>Storage <span class="info-dot" tabindex="0" data-tip="Landline automatically removes stored events older than this limit and reclaims disk space. Set to 0 to keep everything.">?</span></h2>
         <form id="retF" class="row"><span class="lbl">Keep</span><input id="retDays" type="number" min="0" step="1" required data-tip="Number of days to keep local event history (0 keeps everything)." style="width:88px;margin:0"><span class="lbl">days</span><span class="det" id="retSize"></span><button class="kill primary">Save</button></form>
         <div class="out" id="retOut"></div></div>
@@ -919,7 +923,7 @@ function show(v){
   }else if(location.hash.startsWith("#lifeline")||location.hash.startsWith("#cases")){
     history.replaceState(null,"",location.pathname+location.search);
   }
-  if(v==="settings"){mountPowerCard("powerSlotSettings");mountUpdateCard("updateSlotSettings");loadRet();loadPower();loadNotify();loadThreadHarnesses();loadUpdates();loadTelemetry();renderAppInfo();refresh()}
+  if(v==="settings"){mountPowerCard("powerSlotSettings");mountUpdateCard("updateSlotSettings");loadRet();loadPower();loadNotify();loadThreadHarnesses();loadBrowserGate();loadUpdates();loadTelemetry();renderAppInfo();refresh()}
   window.scrollTo(0,0);
 }
 $("#settingsBtn").onclick=()=>{if(view==="settings") show(prevView||(setupDone?"dash":"sources")); else show("settings")};
@@ -3745,6 +3749,57 @@ async function loadThreadHarnesses(){
       }catch(err){$("#threadsOut").innerHTML=errOut(err)}
       gbtn.disabled=false;
     };
+  }catch(err){box.innerHTML=errOut(err)}
+}
+
+async function loadBrowserGate(){
+  const box=$("#browserGateBox"), out=$("#browserGateOut"); if(!box) return;
+  try{
+    const j=await api("/v1/browser-gate/config");
+    const cfg=j.config||{}, perms=j.permissions||{}, sess=j.sessions||[];
+    const ttl=cfg.default_ttl_seconds||300;
+    let html=`<div class="row"><span class="lamp ${cfg.enabled?"ok":""}"></span><span class="lbl">Remote verification</span><span class="det">${cfg.enabled?"Enabled (paired iPhone only)":"Off"}</span><button type="button" class="kill ${cfg.enabled?"danger":"primary"}" id="bgToggle">${cfg.enabled?"Disable":"Enable"}</button></div>`;
+    html+=`<div class="row" style="margin-top:8px"><span class="lamp ${perms.screen_recording?"ok":"bad"}"></span><span class="lbl">Screen Recording</span><span class="det">${perms.screen_recording?"Granted":(perms.driver_found?"Needed for focused capture":"Driver missing")}</span>${perms.screen_recording?"":`<button type="button" class="kill" data-bgperm="screen_recording">Open Settings</button>`}</div>`;
+    html+=`<div class="row"><span class="lamp ${perms.accessibility?"ok":"bad"}"></span><span class="lbl">Accessibility</span><span class="det">${perms.accessibility?"Granted":"Needed for clicks and typing"}</span>${perms.accessibility?"":`<button type="button" class="kill" data-bgperm="accessibility">Open Settings</button>`}</div>`;
+    html+=`<div class="row" style="margin-top:8px"><span class="lbl">Session timeout</span><select id="bgTtl" style="margin:0;width:120px">${[180,300,600,900].map(s=>`<option value="${s}" ${ttl===s?"selected":""}>${Math.round(s/60)} min</option>`).join("")}</select><span class="det">Auto-closes when solved or idle</span><button type="button" class="kill" id="bgSaveTtl">Save</button></div>`;
+    if(sess.length){
+      html+=`<div style="margin-top:10px">`+sess.map(s=>`<div class="row"><span class="lamp busy"></span><span class="lbl">${esc(s.title||s.id)}</span><span class="det">${esc(s.status)} · tab ${esc(s.page_id)}</span><button type="button" class="kill danger" data-bgrevoke="${esc(s.id)}">Revoke</button></div>`).join("")+`</div>`;
+    }else{
+      html+=`<div class="row" style="margin-top:8px"><span class="lbl">Active sessions</span><span class="det">None (capture stopped)</span></div>`;
+    }
+    box.innerHTML=html;
+    const tbtn=$("#bgToggle");
+    if(tbtn) tbtn.onclick=async()=>{
+      tbtn.disabled=true;
+      try{
+        await api("/v1/browser-gate/config","PUT",{enabled:!cfg.enabled});
+        out.innerHTML=line("ok",!cfg.enabled?"Browser Gate enabled.":"Browser Gate disabled and all sessions closed.");
+        loadBrowserGate();
+      }catch(err){out.innerHTML=errOut(err)}
+      tbtn.disabled=false;
+    };
+    const sbtn=$("#bgSaveTtl");
+    if(sbtn) sbtn.onclick=async()=>{
+      sbtn.disabled=true;
+      try{
+        const nextTtl=Number($("#bgTtl").value)||300;
+        await api("/v1/browser-gate/config","PUT",{default_ttl_seconds:nextTtl});
+        out.innerHTML=line("ok",`Default timeout set to ${Math.round(nextTtl/60)} min.`);
+        loadBrowserGate();
+      }catch(err){out.innerHTML=errOut(err)}
+      sbtn.disabled=false;
+    };
+    box.querySelectorAll("[data-bgperm]").forEach(b=>b.onclick=async()=>{
+      try{ await api("/v1/permissions/open","POST",{pane:b.dataset.bgperm}); }catch(err){out.innerHTML=errOut(err)}
+    });
+    box.querySelectorAll("[data-bgrevoke]").forEach(b=>b.onclick=async()=>{
+      b.disabled=true;
+      try{
+        await api("/v1/browser-gate/sessions/"+encodeURIComponent(b.dataset.bgrevoke),"DELETE");
+        out.innerHTML=line("ok","Session revoked.");
+        loadBrowserGate();
+      }catch(err){out.innerHTML=errOut(err)}
+    });
   }catch(err){box.innerHTML=errOut(err)}
 }
 

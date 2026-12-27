@@ -1412,7 +1412,7 @@ func TestDashboardAgentKindsAndSetupFlag(t *testing.T) {
 
 // ---- the lean tool set, aliases, default scopes and permission toggles ----
 
-var canonicalTools = []string{"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "calls_recent", "contact_create", "contacts_find", "conversation_read",
+var canonicalTools = []string{"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "browser_gate_close", "browser_gate_open", "browser_gate_status", "calls_recent", "contact_create", "contacts_find", "conversation_read",
 	"email_label", "email_read", "email_search", "email_send", "events_since", "learnings_add", "message_send", "messages_list", "notify_user", "rules_read", "send_status",
 	"thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"}
 
@@ -1547,12 +1547,12 @@ func TestToolsListIsTheCanonicalSetAndOldNamesAreHidden(t *testing.T) {
 	n := 0
 	for scopes, want := range map[string][]string{
 		"":                          {"rules_read", "whoami"},
-		"events:read contacts:read": {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "contacts_find", "email_label", "events_since", "learnings_add", "notify_user", "rules_read", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
-		defaultScopes("chatgpt"):    {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "calls_recent", "contacts_find", "conversation_read", "email_label", "events_since", "learnings_add", "messages_list", "notify_user", "rules_read", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
-		defaultScopes("muse"): {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "calls_recent", "contacts_find", "conversation_read", "email_label", "email_read", "email_search", "events_since",
+		"events:read contacts:read": {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "browser_gate_close", "browser_gate_open", "browser_gate_status", "contacts_find", "email_label", "events_since", "learnings_add", "notify_user", "rules_read", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
+		defaultScopes("chatgpt"):    {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "browser_gate_close", "browser_gate_open", "browser_gate_status", "calls_recent", "contacts_find", "conversation_read", "email_label", "events_since", "learnings_add", "messages_list", "notify_user", "rules_read", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
+		defaultScopes("muse"): {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "browser_gate_close", "browser_gate_open", "browser_gate_status", "calls_recent", "contacts_find", "conversation_read", "email_label", "email_read", "email_search", "events_since",
 			"learnings_add", "messages_list", "notify_user", "rules_read", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
-		"events:read whatsapp:read whatsapp:send": {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "conversation_read", "email_label", "events_since", "learnings_add", "message_send", "messages_list", "notify_user", "rules_read", "send_status", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
-		"events:read email:send":                  {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "email_label", "email_send", "events_since", "learnings_add", "notify_user", "rules_read", "send_status", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
+		"events:read whatsapp:read whatsapp:send": {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "browser_gate_close", "browser_gate_open", "browser_gate_status", "conversation_read", "email_label", "events_since", "learnings_add", "message_send", "messages_list", "notify_user", "rules_read", "send_status", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
+		"events:read email:send":                  {"agent_send", "agents_list", "batch_ack", "batch_read", "batches_pending", "browser_gate_close", "browser_gate_open", "browser_gate_status", "email_label", "email_send", "events_since", "learnings_add", "notify_user", "rules_read", "send_status", "thread_create", "thread_read", "thread_send", "threads_search", "voice_learn", "whoami"},
 	} {
 		n++
 		if got := e.listed(e.agent(fmt.Sprintf("a%d", n), scopes)); !reflect.DeepEqual(got, want) {

@@ -16,6 +16,9 @@ enum DebugLaunch {
 
     static func apply(to state: AppState) {
         let defaults = UserDefaults.standard
+        if defaults.bool(forKey: "LLUnpair") {
+            state.unpair()
+        }
         if let entry = defaults.string(forKey: "LLEntry"), let url = URL(string: entry) {
             AppRouter.shared.handle(url: url)
         }

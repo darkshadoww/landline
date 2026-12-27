@@ -1707,6 +1707,8 @@ func main() {
 		ingressCmd(args)
 	case "gate":
 		gateCmd(args)
+	case "browser-gate":
+		browserGateCmd(args)
 	case "lifeline", "cases":
 		casesCmd(args)
 	case "permissions":

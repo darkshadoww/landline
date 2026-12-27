@@ -160,6 +160,15 @@ Closed later the same day: the admin token is now a Keychain item; a proxy secre
 | Native iOS app + Siri App Intents + Lock Screen / Control Center widgets (`ios/`) | Verified (Simulator) | Clean `xcodebuild` on iPhone 17 Pro iOS 26.5 Simulator with 0 errors and 0 warnings; physical iPhone install requires selecting your Apple Developer Team in Xcode |
 | Dots wake notice in the Inbox (`wake_inbox`) for Gmail triggers that skip archived mail | Built | Found live: a ChatGPT Dots Gmail trigger never fired on archived, read wake notices (5 tries, 2+ min each), and fired on the same notice inserted with INBOX+UNREAD. `go test ./internal/gmailapi ./internal/emailwake ./internal/api -run 'InsertWake|InboxWake|WakeInbox|DotsSetupPrompt'` pass: labels and `X-Landline-Wake-Inbox` header only when asked, the Gmail source does not auto-archive such a notice, setup prompt wording. Not yet run live in Inbox mode (the live account used a two-account wake as a workaround). |
 
+## Browser Gate (2026-12-27)
+
+| Part | State | How it was tested |
+|---|---|---|
+| Opt-in config, remote auth guard (`/v1/voice/gate/*` Bearer only, `/v1/browser-gate/*` loopback only), TTL clamp (60s–900s), pause kill-switch, and cross-harness resume callback | Verified | `go test -race -count=1 ./...` (all packages green, 0 races), including `TestBrowserGateAuthSecurityAndLifecycle` verifying disabled-by-default block, unauthenticated 401, remote admin 404, paired-iPhone Bearer WebSocket streaming, immediate revoke/pause close, and `OnComplete` thread callback |
+| Native Swift ScreenCaptureKit + CGEvent driver (`app/GateDriver/main.swift` -> `landline-gate-driver`, signed with `com.landline.app`) | Verified | Built universal binary via `zsh app/build.sh --adhoc`; verified `--check-permissions` (`screen_recording: true`, `accessibility: true`), live Retina cropped JPEG streaming, and macOS Passkey sheet capture |
+| Native iOS `BrowserGateView`, Home verification banner, Settings toggle, and `landline://gate?id=<id>` deep link | Verified (Simulator) | Clean `xcodegen generate` + `xcodebuild` (0 errors); live iPhone 17 Simulator E2E against isolated daemon (`127.0.0.1:47692`): paired device, verified Home green `Puzzle Slider Check · Verify` banner, opened `landline://gate?id=<id>` streaming live puzzle CAPTCHA (`status: connected`), verified `Direct`/`Trackpad` + `Fit`/`Wide` controls, verified API revoke (`close_reason: revoked_by_owner`), and verified Settings → Browser Gate toggle |
+| Bundled generic skill (`skills/browser-gate/SKILL.md`), CLI (`landline browser-gate`), and MCP tools (`browser_gate_open`, `browser_gate_status`, `browser_gate_close`) | Verified | Covered by `TestToolsListIsTheCanonicalSetAndOldNamesAreHidden`, CLI `browser-gate enable` against isolated daemon, and `./scripts/check-no-personal-data.sh --all` (0 matches) |
+
 ## What needs you
 
 - **An app password** (or permission to create one) for the real email test.
