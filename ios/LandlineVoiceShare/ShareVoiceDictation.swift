@@ -1,5 +1,8 @@
 import AVFoundation
 import Foundation
+import os
+
+private let shareAudioLog = Logger(subsystem: "app.landline.voice.share", category: "audio")
 
 /// Live voice dictation for the iOS Share Extension.
 /// Streams 16 kHz mono PCM16 over Landline's `/v1/voice/stream` WebSocket to populate the
@@ -90,8 +93,11 @@ final class ShareVoiceDictation: NSObject, URLSessionWebSocketDelegate, @uncheck
             audioQueue.async {
                 do {
                     try self.startAudioLocked()
+                    shareAudioLog.info("startAudioLocked succeeded")
                     cont.resume(returning: nil)
                 } catch {
+                    let ns = error as NSError
+                    shareAudioLog.error("startAudioLocked failed: domain=\(ns.domain, privacy: .public) code=\(ns.code) desc=\(ns.localizedDescription, privacy: .public)")
                     self.teardownAudioLocked(deactivate: true)
                     cont.resume(returning: error)
                 }
@@ -175,9 +181,15 @@ final class ShareVoiceDictation: NSObject, URLSessionWebSocketDelegate, @uncheck
         #else
         let btOption: AVAudioSession.CategoryOptions = .allowBluetooth
         #endif
-        try avSession.setCategory(.record, mode: .measurement, options: [btOption])
-        try? avSession.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        try avSession.setActive(true, options: [])
+        do {
+            try avSession.setCategory(.record, mode: .default, options: [btOption])
+            try? avSession.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            try avSession.setActive(true, options: [])
+        } catch {
+            try avSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, btOption, .mixWithOthers])
+            try? avSession.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            try avSession.setActive(true, options: [])
+        }
 
         let fresh = AVAudioEngine()
         let input = fresh.inputNode

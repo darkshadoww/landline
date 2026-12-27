@@ -7,6 +7,7 @@ final class VoiceStream: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
     enum Event {
         case opened
         case transcript(fullFinal: String, partial: String)
+        case transcribed(String)
         case routed(Dispatch)
         /// The stream cannot be used. `code` is the server error code when there is one.
         case failed(code: String?)
@@ -97,6 +98,23 @@ final class VoiceStream: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         }
     }
 
+    /// Ends the audio and asks the server for final corrected text without routing.
+    /// The answer is a `transcribed` or `failed` event.
+    func transcribe() {
+        let data = Data("{\"type\":\"transcribe\"}".utf8)
+        queue.async {
+            guard !self.isFinished else {
+                self.emit(.failed(code: nil))
+                return
+            }
+            if self.isOpen {
+                self.write(.string(String(decoding: data, as: UTF8.self)))
+            } else {
+                self.pendingCommit = data
+            }
+        }
+    }
+
     /// Discards the stream. The server makes no dispatch.
     func cancel() {
         queue.async {
@@ -145,6 +163,10 @@ final class VoiceStream: NSObject, URLSessionWebSocketDelegate, @unchecked Senda
         switch event.type {
         case "partial", "final":
             emit(.transcript(fullFinal: event.fullFinal ?? "", partial: event.partial ?? ""))
+        case "transcribed":
+            isFinished = true
+            emit(.transcribed(event.text ?? ""))
+            close()
         case "routed":
             if let dispatch = event.dispatch {
                 isFinished = true

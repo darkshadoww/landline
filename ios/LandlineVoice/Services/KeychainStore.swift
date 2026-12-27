@@ -49,6 +49,11 @@ enum KeychainStore {
             }
             return legacy
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if let sim = loadSimulatorFixture() {
+            return sim
+        }
+        #endif
         return nil
     }
 
@@ -128,5 +133,23 @@ enum KeychainStore {
 
     #if targetEnvironment(simulator)
     private static func fallbackKey(_ account: Account) -> String { "sim.keychain." + account.rawValue }
+    #endif
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static func loadSimulatorFixture() -> Pairing? {
+        let url = URL(fileURLWithPath: "/tmp/landline-sim-pairing.json")
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let token = raw["token"], !token.isEmpty,
+              let serverStr = raw["server_url"], let serverURL = URL(string: serverStr) else {
+            return nil
+        }
+        return Pairing(
+            serverURL: serverURL,
+            token: token,
+            agentId: raw["agent_id"] ?? "sim-agent",
+            deviceName: raw["device_name"] ?? "Simulator"
+        )
+    }
     #endif
 }

@@ -49,6 +49,20 @@
                ReferencedContainer = "container:LandlineVoice.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "F92C961F63CA1F41A0EF8856"
+               BuildableName = "LandlineVoiceUITests.xctest"
+               BlueprintName = "LandlineVoiceUITests"
+               ReferencedContainer = "container:LandlineVoice.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -67,7 +81,20 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "F92C961F63CA1F41A0EF8856"
+               BuildableName = "LandlineVoiceUITests.xctest"
+               BlueprintName = "LandlineVoiceUITests"
+               ReferencedContainer = "container:LandlineVoice.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"

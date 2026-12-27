@@ -41,6 +41,13 @@ struct RootView: View {
                 }
             }
         }
+        .sheet(item: $appState.pendingShare) { payload in
+            if let session = appState.session {
+                ShareComposerView(session: session, payload: payload) {
+                    appState.pendingShare = nil
+                }
+            }
+        }
     }
 
     private var replaceBinding: Binding<Bool> {

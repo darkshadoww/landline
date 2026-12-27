@@ -49,6 +49,40 @@ final class ShareSheetModel: ObservableObject {
     private var notePrefixBeforeDictation = ""
     private var fallbackAudioURL: URL?
     private var autoStartedMic = false
+    var onExtractionFinished: (() -> Void)?
+
+    /// Builds `landline://share?...` when the shared payload is links and/or text (no binary files).
+    /// Opening this in the foreground Landline app gives full iOS microphone access without Share Extension sandbox limits.
+    var handoffURL: URL? {
+        guard pairing != nil, !isExtracting, !items.isEmpty else { return nil }
+        guard items.allSatisfy({ $0.fileURL == nil && ($0.kind == .link || $0.kind == .text) }) else {
+            return nil
+        }
+        var comps = URLComponents()
+        comps.scheme = "landline"
+        comps.host = "share"
+        var query: [URLQueryItem] = []
+        for item in items where item.kind == .link {
+            if let u = item.urlString, !u.isEmpty {
+                query.append(URLQueryItem(name: "url", value: u))
+            }
+        }
+        if let title = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            query.append(URLQueryItem(name: "title", value: String(title.prefix(300))))
+        }
+        let texts = items.compactMap { $0.kind == .text ? $0.textContent : nil }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !texts.isEmpty {
+            let joined = texts.joined(separator: "\n\n")
+            guard joined.count <= 3000 else { return nil }
+            query.append(URLQueryItem(name: "text", value: joined))
+        }
+        guard !query.isEmpty else { return nil }
+        comps.queryItems = query
+        guard let url = comps.url, url.absoluteString.count <= 4096 else { return nil }
+        return url
+    }
 
     var isListening: Bool {
         switch dictationState {
@@ -88,6 +122,7 @@ final class ShareSheetModel: ObservableObject {
             self.pageTitle = result.pageTitle
             self.warnings = result.warnings
             self.isExtracting = false
+            self.onExtractionFinished?()
         }
         if let pairing {
             Task {
@@ -96,11 +131,13 @@ final class ShareSheetModel: ObservableObject {
                     self.targets = fetched
                 }
             }
-            if !autoStartedMic {
-                autoStartedMic = true
-                startListening()
-            }
         }
+    }
+
+    func startInExtensionMicIfNeeded() {
+        guard pairing != nil, !autoStartedMic else { return }
+        autoStartedMic = true
+        startListening()
     }
 
     func startListening() {
@@ -222,6 +259,7 @@ struct ShareSheetView: View {
     @ObservedObject var model: ShareSheetModel
     let onCancel: () -> Void
     let onDone: () -> Void
+    var onOpenInApp: ((URL) -> Void)? = nil
 
     @State private var showTargetPicker = false
     @FocusState private var noteFocused: Bool
@@ -381,10 +419,22 @@ struct ShareSheetView: View {
                 .disabled(model.isSending)
 
                 if let status = micStatusLabel {
-                    Text(status)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(SharePalette.dim)
-                        .lineLimit(1)
+                    if case .failed = model.dictationState, let handoff = model.handoffURL, let onOpenInApp {
+                        Button {
+                            onOpenInApp(handoff)
+                        } label: {
+                            Text("Open in Landline")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(SharePalette.amber)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(status)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(SharePalette.dim)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 4)

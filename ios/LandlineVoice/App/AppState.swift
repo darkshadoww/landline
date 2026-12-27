@@ -25,6 +25,8 @@ final class AppState {
     var replaceRequest: PairRequest?
     /// Shown on Pairing after the server rejected the token.
     var pairingNotice: LandlineError?
+    /// A share handoff from the Share Extension that opens the voice-enabled share composer.
+    var pendingShare: SharePayload?
     /// Shown once right after pairing so the user can pin Landline in the iOS Share Sheet.
     var showShareSetup = false
 
@@ -60,8 +62,14 @@ final class AppState {
             guard session != nil else { return }
             pendingListen = false
             pendingType = false
+            pendingShare = nil
             path = NavigationPath()
             path.append(AppRoute.thread(harness: harness, threadID: threadID))
+        case .share(let payload):
+            guard session != nil else { return }
+            pendingListen = false
+            pendingType = false
+            pendingShare = payload
         }
     }
 
@@ -88,6 +96,7 @@ final class AppState {
         path = NavigationPath()
         pendingListen = false
         pendingType = false
+        pendingShare = nil
         session = nil
     }
 
@@ -98,6 +107,7 @@ final class AppState {
         path = NavigationPath()
         pendingListen = false
         pendingType = false
+        pendingShare = nil
         session = nil
         pairingNotice = .unauthorized
         Haptics.shared.failed()

@@ -162,6 +162,19 @@ targets:
       - sdk: SwiftUI.framework
       - sdk: UniformTypeIdentifiers.framework
 
+  LandlineVoiceUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LandlineVoiceUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LL_BUNDLE_ID).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LandlineVoice
+    dependencies:
+      - target: LandlineVoice
+
 schemes:
   LandlineVoice:
     build:
@@ -169,7 +182,12 @@ schemes:
         LandlineVoice: all
         LandlineVoiceControls: all
         LandlineVoiceShare: all
+        LandlineVoiceUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - LandlineVoiceUITests
     archive:
       config: Release

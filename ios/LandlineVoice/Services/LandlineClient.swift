@@ -158,6 +158,53 @@ struct LandlineClient: Sendable {
         return envelope.dispatch
     }
 
+    /// Share dispatch: sends shared URLs/text with optional dictated/typed instructions and optional fallback voice audio.
+    func share(
+        urls: [String],
+        title: String?,
+        text: String?,
+        note: String,
+        audioFile: URL?,
+        target: TargetSelection
+    ) async throws -> Dispatch {
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedText = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let audioFile, FileManager.default.fileExists(atPath: audioFile.path) {
+            let boundary = "landline-share-" + UUID().uuidString
+            var body = Data()
+            func appendField(_ name: String, _ value: String) {
+                guard !value.isEmpty else { return }
+                body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+            }
+            appendField("source", "ios-share")
+            appendField("note", trimmedNote)
+            appendField("text", trimmedText)
+            appendField("title", trimmedTitle)
+            for u in urls { appendField("url", u) }
+            for (k, v) in target.fields.sorted(by: { $0.key < $1.key }) { appendField(k, v) }
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"files\"; filename=\"voice-instruction.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8))
+            body.append(try Data(contentsOf: audioFile, options: .mappedIfSafe))
+            body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+            var request = authorized("POST", "v1/voice/share", timeout: 180)
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+            let envelope: DispatchEnvelope = try await Self.perform(request)
+            return envelope.dispatch
+        }
+
+        var body: [String: Any] = ["source": "ios-share"]
+        if !trimmedNote.isEmpty { body["note"] = trimmedNote }
+        if !trimmedText.isEmpty { body["text"] = trimmedText }
+        if !trimmedTitle.isEmpty { body["title"] = trimmedTitle }
+        if !urls.isEmpty { body["urls"] = urls }
+        for (key, value) in target.fields { body[key] = value }
+        let envelope: DispatchEnvelope = try await send("POST", "v1/voice/share", json: body, timeout: 60)
+        return envelope.dispatch
+    }
+
     func correct(id: String, text: String, reRoute: Bool) async throws -> CorrectResponse {
         let safe = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         return try await send("POST", "v1/voice/dispatches/\(safe)/correct", json: ["corrected_text": text, "re_route": reRoute])

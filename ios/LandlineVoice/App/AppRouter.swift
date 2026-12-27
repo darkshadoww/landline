@@ -1,11 +1,21 @@
 import Foundation
 
+/// Payload handed off from the Share Extension (`landline://share?...`) to the main app
+/// so the microphone can start recording automatically in foreground audio context.
+struct SharePayload: Equatable, Hashable, Identifiable {
+    let id = UUID()
+    var urls: [String]
+    var title: String?
+    var text: String?
+}
+
 /// One action from a system entry point: deep link, quick action, Siri, control or widget.
 enum EntryAction: Equatable {
     case listen
     case type
     case pair(url: String, code: String)
     case thread(harness: String, threadID: String)
+    case share(SharePayload)
 }
 
 /// Navigation destinations of the paired stack.
@@ -119,6 +129,18 @@ final class AppRouter {
             let rawHarness = value("harness")
             let harness = rawHarness.isEmpty ? "antigravity-app" : rawHarness
             return .thread(harness: harness, threadID: threadID)
+        case "share":
+            let items = parts.queryItems ?? []
+            let urls = items
+                .filter { $0.name == "url" }
+                .compactMap { $0.value?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let rawTitle = items.first { $0.name == "title" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawText = items.first { $0.name == "text" }?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
+            let text = (rawText?.isEmpty == false) ? rawText : nil
+            guard !urls.isEmpty || text != nil || title != nil else { return nil }
+            return .share(SharePayload(urls: urls, title: title, text: text))
         default:
             return nil
         }

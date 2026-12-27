@@ -239,6 +239,8 @@ final class BackgroundRecorder {
             finalText = fullFinal
             partialText = partial
             schedulePreview()
+        case .transcribed:
+            break
         case .routed(let dispatch):
             resolve(.routed(dispatch))
         case .failed(let code):
