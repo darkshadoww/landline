@@ -30,7 +30,7 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources" bin
 rm -f bin/landline
 if [[ $MODE == --notarize || ${LANDLINE_UNIVERSAL:-0} == 1 ]]; then
   step "compile universal (arm64 + x86_64)"
-  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o dist/landline-arm64 ./cmd/landline
+  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CC="clang -arch arm64" CGO_CFLAGS="-arch arm64" CGO_LDFLAGS="-arch arm64" go build -trimpath -ldflags "$LDFLAGS" -o dist/landline-arm64 ./cmd/landline
   CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" go build -trimpath -ldflags "$LDFLAGS" -o dist/landline-amd64 ./cmd/landline
   lipo -create -output bin/landline dist/landline-arm64 dist/landline-amd64
   rm -f dist/landline-arm64 dist/landline-amd64
