@@ -285,12 +285,11 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
             var best: SCWindow?
             var bestScore = Double.greatestFiniteMagnitude
             for w in wins {
-                var score = Double(
-                    abs(w.frame.origin.x - hint.origin.x) +
-                    abs(w.frame.origin.y - hint.origin.y) +
-                    abs(w.frame.width - hint.width) +
-                    abs(w.frame.height - hint.height)
-                )
+                let dx = abs(Double(w.frame.origin.x) - Double(hint.origin.x))
+                let dy = abs(Double(w.frame.origin.y) - Double(hint.origin.y))
+                let dw = abs(Double(w.frame.width) - Double(hint.width))
+                let dh = abs(Double(w.frame.height) - Double(hint.height))
+                var score = dx + dy + dw + dh
                 if let th = titleHint, !th.isEmpty, (w.title ?? "").localizedCaseInsensitiveContains(th) {
                     score -= 40.0
                 }
