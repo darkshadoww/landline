@@ -427,7 +427,11 @@ func (s *Server) voicePushToken(w http.ResponseWriter, r *http.Request, c *calle
 			}
 			list[i].LastSeen = now
 			found = true
-			break
+		} else if tok != "" && strings.EqualFold(strings.TrimSpace(list[i].PushToken), tok) {
+			list[i].PushToken = ""
+			list[i].PushEnv = ""
+			list[i].PushBundleID = ""
+			list[i].PushUpdatedAt = ""
 		}
 	}
 	if !found {
