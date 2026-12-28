@@ -12,8 +12,19 @@ final class SettingsModel {
     private(set) var vocab = Vocab()
     private(set) var loaded = false
     private(set) var controlInstalled = false
-    private(set) var notificationsGranted = false
+    private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     var error: LandlineError?
+
+    var notificationsGranted: Bool {
+        switch notificationStatus {
+        case .authorized, .provisional, .ephemeral: return true
+        default: return false
+        }
+    }
+
+    var notificationsDenied: Bool {
+        notificationStatus == .denied
+    }
 
     init(session: PairedSession) {
         self.session = session
@@ -51,6 +62,9 @@ final class SettingsModel {
         do {
             _ = try await session.client.setBrowserGateEnabled(enabled)
             await session.refresh()
+            if enabled {
+                await requestNotificationsIfNotDetermined()
+            }
             error = nil
         } catch {
             fail(error)
@@ -59,12 +73,18 @@ final class SettingsModel {
 
     func refreshNotificationsPermission() async {
         let s = await UNUserNotificationCenter.current().notificationSettings()
-        notificationsGranted = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+        notificationStatus = s.authorizationStatus
     }
 
     func requestNotificationsPermission() async {
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-        notificationsGranted = granted
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        await refreshNotificationsPermission()
+    }
+
+    func requestNotificationsIfNotDetermined() async {
+        await refreshNotificationsPermission()
+        guard notificationStatus == .notDetermined else { return }
+        await requestNotificationsPermission()
     }
 
     var appVersion: String {

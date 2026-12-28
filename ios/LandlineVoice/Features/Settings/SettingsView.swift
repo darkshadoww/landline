@@ -264,15 +264,20 @@ struct SettingsView: View {
                 }
                 DashedDivider()
                 Button {
-                    Task { await model.requestNotificationsPermission() }
+                    if model.notificationsDenied {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    } else if !model.notificationsGranted {
+                        Task { await model.requestNotificationsPermission() }
+                    }
                 } label: {
                     SettingsRow(title: "App notifications") {
-                        Text(model.notificationsGranted ? "On" : "Enable")
+                        Text(model.notificationsGranted ? "On" : (model.notificationsDenied ? "Open Settings" : "Enable"))
                             .font(.system(size: 15))
                             .foregroundStyle(model.notificationsGranted ? LLColor.greenText : LLColor.amberText)
                     }
                 }
                 .buttonStyle(RowPressStyle())
+                .accessibilityIdentifier("settingsNotificationsButton")
                 if let active = model.activeGateSessions.first {
                     DashedDivider()
                     Button {

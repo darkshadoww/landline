@@ -150,19 +150,35 @@ struct HomeView: View {
             Button("Keep Recording", role: .cancel) {}
         }
         .task(id: scenePhase) {
-            // Refresh on foreground and each 30 s while visible.
+            // Refresh on foreground and each 10 s while visible.
             guard scenePhase == .active else { return }
             Haptics.shared.prepare()
             session.audio.prewarm()
             consumeEntryActions()
+            if shouldPromptNotifications {
+                await session.settings.requestNotificationsIfNotDetermined()
+            }
             while !Task.isCancelled {
                 await session.refresh()
                 session.settings.notifyUpdateIfNeeded()
                 try? await Task.sleep(for: .seconds(10))
             }
         }
+        .onChange(of: appState.showShareSetup) { _, shown in
+            guard !shown, scenePhase == .active, shouldPromptNotifications else { return }
+            Task { await session.settings.requestNotificationsIfNotDetermined() }
+        }
         .onChange(of: appState.pendingListen) { _, _ in consumeEntryActions() }
         .onChange(of: appState.pendingType) { _, _ in consumeEntryActions() }
+    }
+
+    private var shouldPromptNotifications: Bool {
+        model.phase == .idle
+            && !appState.pendingListen
+            && !appState.pendingType
+            && appState.pendingShare == nil
+            && !appState.showShareSetup
+            && appState.path.isEmpty
     }
 
     private var topBar: some View {

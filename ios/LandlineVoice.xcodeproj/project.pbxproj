@@ -37,6 +37,7 @@
 		300DDFFA3F05CD7C95DD2CED /* BrowserGateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C47CE2CC8BDB9C8F466C9B00 /* BrowserGateView.swift */; };
 		32E60B82FA5DD1A6710E8A1D /* ShareExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF39CDDA48C92AEF09453E89 /* ShareExtractor.swift */; };
 		3379BF4B5B9151F5D5E15F38 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F443771A5477D6D950D2A4EA /* ShareSheetView.swift */; };
+		3E5D394AFFB90AC46FF649C9 /* NotificationPermissionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FCF2BFF93800B5748EBA67C /* NotificationPermissionUITests.swift */; };
 		3E7F1384AF1C0A205C3951B9 /* ScanTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8450077CE387F062A01FA2AF /* ScanTile.swift */; };
 		41DF5FA58AADDD4C30BCF8AB /* TargetsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 249A1E3CBB9089BEA264DD99 /* TargetsModel.swift */; };
 		44A4003A21B8BB70424C254E /* HarnessBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10D25263080A821FB7E225FA /* HarnessBadge.swift */; };
@@ -203,6 +204,7 @@
 		5A22134CEB71BC9B2B0A85A1 /* CorrectionTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionTextView.swift; sourceTree = "<group>"; };
 		5A8EA4E3EF117CD8A521118E /* AudioCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCapture.swift; sourceTree = "<group>"; };
 		5B58434F2730054CA46B9035 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		5FCF2BFF93800B5748EBA67C /* NotificationPermissionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationPermissionUITests.swift; sourceTree = "<group>"; };
 		631A27DE6A775CD2DA5041D5 /* Lamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lamp.swift; sourceTree = "<group>"; };
 		64ED13F6E7A2A0043CE7633D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		6523110416EA2885A44772AB /* TargetRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetRow.swift; sourceTree = "<group>"; };
@@ -577,6 +579,7 @@
 		F81A09513ED2159FEA47C4E4 /* LandlineVoiceUITests */ = {
 			isa = PBXGroup;
 			children = (
+				5FCF2BFF93800B5748EBA67C /* NotificationPermissionUITests.swift */,
 				205E1B104F7EED1404AE0AD4 /* ShareSheetUITests.swift */,
 			);
 			path = LandlineVoiceUITests;
@@ -854,6 +857,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3E5D394AFFB90AC46FF649C9 /* NotificationPermissionUITests.swift in Sources */,
 				05DA66A48E4E2C894F2B351D /* ShareSheetUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
