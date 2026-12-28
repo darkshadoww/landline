@@ -113,6 +113,11 @@ final class PairedSession {
     }
 
     private func notifyNewGateSessions(_ sessions: [BrowserGateSessionInfo]) {
+        // When APNs push is active, remote push already delivers the verification banner.
+        if PushRegistrar.shared.isRegistered {
+            for item in sessions { notifiedGateIDs.insert(item.id) }
+            return
+        }
         for item in sessions where !notifiedGateIDs.contains(item.id) {
             notifiedGateIDs.insert(item.id)
             Task {

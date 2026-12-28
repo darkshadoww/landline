@@ -7,8 +7,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/delty/landline/internal/browsergate"
+	"github.com/delty/landline/internal/store"
 )
 
 func TestIOSPushRegistrationAndBrowserGatePrefersIOSPushOverNtfy(t *testing.T) {
@@ -100,6 +102,61 @@ func TestIOSPushRegistrationAndBrowserGatePrefersIOSPushOverNtfy(t *testing.T) {
 		t.Fatalf("expected landline://gate deep_link in APNs payload, got %v", lastRelay)
 	}
 
+	// Regular notify_user / POST /v1/notify must ALSO send ios_push and SKIP ntfy (no duplicate phone alerts),
+	// and translate non-landline:// harness deep links (e.g. codex://) into landline://thread?... for the iOS app.
+	code, nst, _ := e.do("GET", "/v1/notify", "admin-secret", nil)
+	if code != 200 || nst["ios_push_ready"] != true {
+		t.Fatalf("expected GET /v1/notify ios_push_ready=true, got %d %v", code, nst)
+	}
+	code, nOut, _ := e.do("POST", "/v1/notify", "admin-secret", map[string]any{
+		"title":     "Codex thread update",
+		"message":   "Decision needed on thread.",
+		"harness":   "codex",
+		"thread_id": "01a169e2-test-thread",
+	})
+	if code != 200 {
+		t.Fatalf("POST /v1/notify: %d %v", code, nOut)
+	}
+	if relayHits.Load() != 2 {
+		t.Fatalf("expected 2 APNs relay hits after regular notify, got %d", relayHits.Load())
+	}
+	if ntfyHits.Load() != 0 {
+		t.Fatalf("expected 0 ntfy hits when ios_push succeeds for regular notify, got %d", ntfyHits.Load())
+	}
+	if dl, _ := lastRelay["deep_link"].(string); dl != "landline://thread?harness=codex&thread_id=01a169e2-test-thread" {
+		t.Fatalf("expected landline://thread deep_link for codex APNs push, got %q", dl)
+	}
+	if tid, _ := lastRelay["thread_id"].(string); tid != "01a169e2-test-thread" {
+		t.Fatalf("expected thread_id in APNs payload, got %q", tid)
+	}
+
+	// Flushed quiet-hours alerts must ALSO prefer ios_push and SKIP ntfy (no duplicate 08:00 AM flush).
+	now := time.Now().UTC()
+	if _, _, err := e.s.S.EnqueueAlert(store.QueuedAlert{
+		AgentID:   "codex",
+		Title:     "Morning flush test",
+		Message:   "Queued overnight.",
+		Priority:  "default",
+		ClickURL:  "codex://threads/01a169e2-morning?hostId=local",
+		Harness:   "codex",
+		ThreadID:  "01a169e2-morning",
+		Reason:    "quiet_hours",
+		DeliverAt: store.Stamp(now.Add(-time.Minute)),
+		CreatedAt: store.Stamp(now.Add(-2 * time.Minute)),
+	}); err != nil {
+		t.Fatalf("enqueue alert: %v", err)
+	}
+	sent, failed := e.s.FlushQueuedAlertsForce(now, true)
+	if sent != 1 || failed != 0 {
+		t.Fatalf("expected 1 sent, 0 failed on flush; got %d, %d", sent, failed)
+	}
+	if relayHits.Load() != 3 {
+		t.Fatalf("expected 3 APNs relay hits after quiet-hours flush, got %d", relayHits.Load())
+	}
+	if ntfyHits.Load() != 0 {
+		t.Fatalf("expected 0 ntfy hits when ios_push succeeds on quiet-hours flush, got %d", ntfyHits.Load())
+	}
+
 	// When Apple returns BadDeviceToken, daemon clears stale token and falls back to ntfy.
 	failRelayInvalid = true
 	code, opened2, _ := e.do("POST", "/v1/browser-gate/sessions", "admin-secret", map[string]any{
@@ -116,5 +173,9 @@ func TestIOSPushRegistrationAndBrowserGatePrefersIOSPushOverNtfy(t *testing.T) {
 	devs2, _ := st2["paired_devices"].([]any)
 	if devs2[0].(map[string]any)["push_ready"] != false {
 		t.Fatalf("expected stale token to be cleared after BadDeviceToken, got %v", devs2)
+	}
+	_, nst2, _ := e.do("GET", "/v1/notify", "admin-secret", nil)
+	if nst2["ios_push_ready"] != false {
+		t.Fatalf("expected GET /v1/notify ios_push_ready=false after token clear, got %v", nst2)
 	}
 }

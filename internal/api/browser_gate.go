@@ -436,7 +436,6 @@ func (s *Server) openBrowserGateSession(agentID string, req browsergate.CreateRe
 			Priority:         "high",
 			ClickURL:         deepLink,
 			BypassQuietHours: true,
-			PreferIOSPush:    true,
 		})
 	}
 	s.S.Log("info", "browser_gate", "session opened", map[string]any{

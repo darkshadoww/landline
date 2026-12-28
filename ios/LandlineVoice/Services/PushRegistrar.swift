@@ -11,6 +11,9 @@ final class PushRegistrar {
     private var lastUploadedKey: String?
     private var requestedAutoPrompt = false
 
+    /// True once an APNs token has been registered and uploaded to Landline.
+    var isRegistered: Bool { lastUploadedKey != nil }
+
     private init() {}
 
     /// Detects whether this build is provisioned for APNs `sandbox` (Xcode/USB development) or `production` (TestFlight/App Store).

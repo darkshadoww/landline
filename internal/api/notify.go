@@ -118,7 +118,6 @@ type notifyRequest struct {
 	ThreadID         string
 	CaseID           string
 	BypassQuietHours bool
-	PreferIOSPush    bool
 }
 
 func (s *Server) loadNotifyConfig() notifyConfig {
@@ -138,6 +137,15 @@ func (s *Server) loadNotifyConfig() notifyConfig {
 	return cfg
 }
 
+func (s *Server) hasIOSPushDevice() bool {
+	for _, d := range s.loadVoiceDevices() {
+		if strings.TrimSpace(d.PushToken) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) notifyStatus(cfg notifyConfig, now time.Time) map[string]any {
 	enabled, start, end := cfg.quietHours()
 	quiet, nextDeliver := false, time.Time{}
@@ -147,6 +155,7 @@ func (s *Server) notifyStatus(cfg notifyConfig, now time.Time) map[string]any {
 	out := map[string]any{
 		"ntfy_url":            cfg.NtfyURL,
 		"macos":               cfg.MacOS,
+		"ios_push_ready":      s.hasIOSPushDevice(),
 		"quiet_hours_enabled": enabled,
 		"quiet_start":         start,
 		"quiet_end":           end,
@@ -352,10 +361,14 @@ func extractGateIDFromDeepLink(link string) string {
 }
 
 // deliverAlertNow sends a pre-normalized alert immediately over configured channels.
-func (s *Server) deliverAlertNow(title, message, priority, harness, clickURL string, cfg notifyConfig, preferIOSPush ...bool) (channels []string, errs []string) {
+// When a paired iPhone receives the alert via Apple APNs (ios_push), ntfy is skipped
+// automatically so the user does not receive duplicate phone notifications; ntfy remains
+// active as an automatic fallback when no iOS push device is registered or APNs fails.
+func (s *Server) deliverAlertNow(title, message, priority, harness, threadID, caseID, clickURL string, cfg notifyConfig) (channels []string, errs []string) {
 	channels = []string{}
 	errs = []string{}
-	skipNtfyOnIOSPush := len(preferIOSPush) > 0 && preferIOSPush[0]
+	threadID = strings.TrimSpace(threadID)
+	caseID = strings.TrimSpace(caseID)
 
 	if cfg.MacOS {
 		// Pass title and message as argv to AppleScript so quotes/backslashes never inject code.
@@ -383,6 +396,8 @@ end run`
 			deepLink := ""
 			if strings.HasPrefix(strings.ToLower(clickURL), "landline://") {
 				deepLink = clickURL
+			} else if threadID != "" {
+				deepLink = landlineThreadDeepLink(normalizeNotifyHarness(harness), threadID, caseID)
 			}
 			gateID := extractGateIDFromDeepLink(deepLink)
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -396,6 +411,7 @@ end run`
 					Priority:    priority,
 					DeepLink:    deepLink,
 					GateID:      gateID,
+					ThreadID:    threadID,
 				})
 				if err != nil {
 					if errors.Is(err, push.ErrInvalidToken) {
@@ -412,7 +428,7 @@ end run`
 		}
 	}
 
-	if cfg.NtfyURL != "" && !(skipNtfyOnIOSPush && iosPushDelivered) {
+	if cfg.NtfyURL != "" && !iosPushDelivered {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.NtfyURL, strings.NewReader(message))
@@ -522,7 +538,7 @@ func (s *Server) notifyUserReq(nr notifyRequest) (map[string]any, error) {
 		}
 	}
 
-	channels, errs := s.deliverAlertNow(title, message, priority, nr.Harness, clickURL, cfg, nr.PreferIOSPush)
+	channels, errs := s.deliverAlertNow(title, message, priority, nr.Harness, nr.ThreadID, nr.CaseID, clickURL, cfg)
 	s.S.Log(map[bool]string{true: "info", false: "warn"}[len(channels) > 0], "notify", "user notified",
 		map[string]any{"agent": nr.AgentID, "channels": channels, "priority": priority, "has_link": clickURL != "", "errors": len(errs)})
 	if len(channels) == 0 && len(errs) > 0 {
@@ -597,7 +613,7 @@ func (s *Server) FlushQueuedAlertsForce(now time.Time, force bool) (sent, failed
 
 	for _, a := range candidates {
 		clickURL := ResolveNotifyDeepLink(a.Harness, a.ThreadID, a.CaseID, a.ClickURL, s.notifyBaseURL())
-		channels, errs := s.deliverAlertNow(a.Title, a.Message, normalizeNotifyPriority(a.Priority), a.Harness, clickURL, cfg)
+		channels, errs := s.deliverAlertNow(a.Title, a.Message, normalizeNotifyPriority(a.Priority), a.Harness, a.ThreadID, a.CaseID, clickURL, cfg)
 		if len(channels) > 0 || len(errs) == 0 {
 			if s.S.MarkAlertSent(a.ID, channels, now) {
 				sent++
