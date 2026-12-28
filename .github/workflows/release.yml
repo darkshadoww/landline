@@ -8,7 +8,6 @@ on:
       - "internal/**"
       - "app/**"
       - "web/**"
-      - "ios/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/release.yml"
@@ -24,14 +23,14 @@ concurrency:
 jobs:
   build-and-release:
     name: Build, Sign & Notarize Universal DMG
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
@@ -97,15 +96,39 @@ jobs:
           ZIP_SHA=$(shasum -a 256 "dist/Landline-$VERSION.zip" | awk '{print $1}')
           IOS_VER=$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' ios/project.yml | head -n 1)
           IOS_BUILD=$(sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' ios/project.yml | head -n 1)
+          IOS_COMMIT="${GITHUB_SHA:0:12}"
           IOS_RUN=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ios-release.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)
           if [ -n "$IOS_RUN" ]; then
             IOS_BUILD=$((IOS_RUN + 10))
           fi
           TAG="v${VERSION}"
           REPO="${GITHUB_REPOSITORY}"
+          PREV_MANIFEST="$RUNNER_TEMP/prev-latest.json"
+          rm -f "$PREV_MANIFEST"
+          gh release download "$TAG" -p "latest.json" -O "$PREV_MANIFEST" >/dev/null 2>&1 || true
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           python3 - <<PY > dist/latest.json
           import json, os
+          ios_ver = "${IOS_VER}" or "0.1.0"
+          ios_build = "${IOS_BUILD}" or "1"
+          ios_commit = "${IOS_COMMIT}"
+          tf_url = os.environ.get("IOS_TESTFLIGHT_URL", "").strip() or "https://testflight.apple.com/join/DXfap1Ku"
+          prev_path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "prev-latest.json")
+          if os.path.exists(prev_path):
+              try:
+                  prev_ios = json.load(open(prev_path)).get("ios") or {}
+                  pb = int(str(prev_ios.get("build") or "0"))
+                  cb = int(str(ios_build or "0"))
+                  if pb > cb:
+                      ios_build = str(pb)
+                      if prev_ios.get("version"):
+                          ios_ver = str(prev_ios["version"])
+                      if prev_ios.get("commit"):
+                          ios_commit = str(prev_ios["commit"])
+                      if prev_ios.get("testflight_url"):
+                          tf_url = str(prev_ios["testflight_url"])
+              except Exception:
+                  pass
           print(json.dumps({
               "version": "${VERSION}",
               "commit": "${GITHUB_SHA}"[:12],
@@ -115,10 +138,10 @@ jobs:
               "sha256": "${ZIP_SHA}",
               "release_url": "https://github.com/${REPO}/releases/tag/${TAG}",
               "ios": {
-                  "version": "${IOS_VER}" or "0.1.0",
-                  "build": "${IOS_BUILD}" or "1",
-                  "commit": "${GITHUB_SHA}"[:12],
-                  "testflight_url": os.environ.get("IOS_TESTFLIGHT_URL", "").strip() or "https://testflight.apple.com/join/DXfap1Ku",
+                  "version": ios_ver,
+                  "build": ios_build,
+                  "commit": ios_commit,
+                  "testflight_url": tf_url,
                   "release_url": "https://github.com/${REPO}/releases/tag/${TAG}",
               },
           }, indent=2))

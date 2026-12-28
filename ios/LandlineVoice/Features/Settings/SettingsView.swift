@@ -376,7 +376,7 @@ struct SettingsView: View {
                 DashedDivider()
                 if model.updateAvailable {
                     Button {
-                        openURL(model.testFlightURL)
+                        model.openTestFlightUpdate()
                     } label: {
                         SettingsRow(title: "Update") {
                             HStack(spacing: 6) {
@@ -402,7 +402,7 @@ struct SettingsView: View {
                 }
                 DashedDivider()
                 Button {
-                    openURL(model.testFlightURL)
+                    model.openTestFlightUpdate()
                 } label: {
                     SettingsRow(title: "Automatic updates") {
                         HStack(spacing: 5) {

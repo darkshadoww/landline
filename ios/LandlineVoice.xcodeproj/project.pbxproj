@@ -64,6 +64,7 @@
 		62F9779A38FC2F38D4355520 /* ShareComposerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FC4D98FF89F3A8E80261AD1 /* ShareComposerView.swift */; };
 		6672826BAC4582DAB2F6F2F9 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 961302E28F499A0A20260DE7 /* ActivityKit.framework */; };
 		67F954ABAD9B336D5BAAFEB7 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06B347329418581D7BFCFB1D /* KeychainStore.swift */; };
+		6BE4417946F35AB22308648B /* UpdateBannerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8AC6A8A95EABF522D3DB0B7 /* UpdateBannerUITests.swift */; };
 		6D89134AAF473CC2FBF48484 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02DDD8256CCD67211D282CC /* HistoryView.swift */; };
 		708031C5867C9947BA1A2C51 /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 961302E28F499A0A20260DE7 /* ActivityKit.framework */; };
 		718F132DA93BA5ECA5E77B80 /* AddTermSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC8A0D51CC8D76E19AC74C14 /* AddTermSheet.swift */; };
@@ -271,6 +272,7 @@
 		F58BF6446C81D698ACB93A08 /* LevelMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelMeter.swift; sourceTree = "<group>"; };
 		F5F74CF8542C5F56C3FF52B7 /* ListenControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenControl.swift; sourceTree = "<group>"; };
 		F800F54357CDA4A5532AD9B3 /* ControlsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlsBundle.swift; sourceTree = "<group>"; };
+		F8AC6A8A95EABF522D3DB0B7 /* UpdateBannerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateBannerUITests.swift; sourceTree = "<group>"; };
 		FF39CDDA48C92AEF09453E89 /* ShareExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareExtractor.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -584,6 +586,7 @@
 				5FCF2BFF93800B5748EBA67C /* NotificationPermissionUITests.swift */,
 				205E1B104F7EED1404AE0AD4 /* ShareSheetUITests.swift */,
 				CC2E2F75957BD3E274CDDB12 /* TargetRoutingUITests.swift */,
+				F8AC6A8A95EABF522D3DB0B7 /* UpdateBannerUITests.swift */,
 			);
 			path = LandlineVoiceUITests;
 			sourceTree = "<group>";
@@ -863,6 +866,7 @@
 				3E5D394AFFB90AC46FF649C9 /* NotificationPermissionUITests.swift in Sources */,
 				05DA66A48E4E2C894F2B351D /* ShareSheetUITests.swift in Sources */,
 				8DAC2171D5B8DDC4216382FD /* TargetRoutingUITests.swift in Sources */,
+				6BE4417946F35AB22308648B /* UpdateBannerUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -56,36 +56,55 @@ struct HomeView: View {
                 .padding(.top, 4)
                 .accessibilityLabel("Open browser verification")
             }
-            if model.phase == .idle, session.settings.updateAvailable {
-                Button {
-                    openURL(session.settings.testFlightURL)
-                } label: {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(LLColor.red)
-                            .frame(width: 8, height: 8)
-                        Text(session.settings.latestBuildLabel.map { "Update available · \($0)" } ?? "Update available")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(LLColor.ink)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text("Update")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(LLColor.paper)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(LLColor.amber))
+            if model.phase == .idle, session.settings.showHomeUpdateBanner {
+                HStack(spacing: 8) {
+                    Button {
+                        session.settings.openTestFlightUpdate()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(LLColor.red)
+                                .frame(width: 8, height: 8)
+                            Text(session.settings.latestBuildLabel.map { "Update available · \($0)" } ?? "Update available")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(LLColor.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("Update")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(LLColor.paper)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(LLColor.amber))
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LLColor.amber.opacity(0.16)))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LLColor.amber.opacity(0.55), lineWidth: 1.25))
+                    .buttonStyle(PressScaleStyle(scale: 0.98))
+                    .accessibilityLabel("Update available in TestFlight")
+                    .accessibilityIdentifier("homeUpdateButton")
+
+                    Button {
+                        session.settings.dismissHomeUpdateBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(LLColor.dim)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle(scale: 0.92))
+                    .accessibilityLabel("Dismiss update banner")
+                    .accessibilityIdentifier("homeUpdateDismissButton")
                 }
-                .buttonStyle(PressScaleStyle(scale: 0.98))
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LLColor.amber.opacity(0.16)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(LLColor.amber.opacity(0.55), lineWidth: 1.25))
                 .padding(.horizontal, metrics.canvasMargin)
                 .padding(.top, 4)
-                .accessibilityLabel("Update available in TestFlight")
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("homeUpdateBanner")
             }
             if let receipt = model.receipt, model.phase == .idle {
                 ReceiptCard(

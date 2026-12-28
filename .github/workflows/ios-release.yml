@@ -12,18 +12,21 @@ on:
       - ".github/workflows/ios-release.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ios-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  ios-build-check:
-    name: Build iOS App (Simulator) & Verify Intents
+  ios-build-and-release:
+    name: Build iOS App & Upload to TestFlight
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -72,20 +75,8 @@ jobs:
           print("OK: LandlineVoiceShare.appex embedded (", ext_id, ")")
           PY
 
-  testflight-upload:
-    name: Archive & Upload to TestFlight (Auto-Updates)
-    needs: ios-build-check
-    if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != ''
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
       - name: Verify App Store Connect API secrets
+        if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != ''
         env:
           HAS_KEY: ${{ secrets.APPLE_ASC_KEY_P8_BASE64 != '' }}
           HAS_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID != '' }}
@@ -97,6 +88,7 @@ jobs:
           fi
 
       - name: Configure iOS signing and build number
+        if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != ''
         env:
           APPLE_IOS_TEAM_ID: ${{ vars.APPLE_IOS_TEAM_ID }}
           APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID }}
@@ -150,11 +142,13 @@ jobs:
             echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
           fi
 
-      - name: Generate Xcode project
+      - name: Regenerate Xcode project for device archive
+        if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != ''
         working-directory: ios
         run: xcodegen generate
 
       - name: Prune orphaned ephemeral CI development certificates
+        if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != ''
         env:
           HAS_DIST_CERT: ${{ secrets.APPLE_IOS_DIST_CERT_P12_BASE64 != '' }}
           APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
@@ -211,6 +205,7 @@ jobs:
           PY
 
       - name: Archive & upload to TestFlight
+        if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != ''
         env:
           APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
           APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
@@ -253,7 +248,7 @@ jobs:
             -authenticationKeyIssuerID "$APPLE_ASC_ISSUER_ID"
 
       - name: Distribute build to Public Beta TestFlight group
-        if: vars.APPLE_IOS_APP_ID != '' && vars.APPLE_IOS_BETA_GROUP_ID != ''
+        if: github.event_name != 'pull_request' && vars.APPLE_IOS_TEAM_ID != '' && vars.APPLE_IOS_BUNDLE_ID != '' && vars.APPLE_IOS_APP_ID != '' && vars.APPLE_IOS_BETA_GROUP_ID != ''
         env:
           APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
           APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
@@ -333,10 +328,55 @@ jobs:
           })
           print("Submit for Beta App Review ->", c2)
           cd, rd = api("GET", f"/v1/builds/{build_id}/buildBetaDetail")
+          ext_state = ""
           if cd == 200:
               da = rd.get("data", {}).get("attributes", {})
-              print(f"TestFlight state: internal={da.get('internalBuildState')} external={da.get('externalBuildState')}")
+              ext_state = da.get("externalBuildState") or ""
+              print(f"TestFlight state: internal={da.get('internalBuildState')} external={ext_state}")
+          if c1 in (200, 204, 409):
+              with open(os.environ["GITHUB_ENV"], "a") as ef:
+                  ef.write("IOS_PUBLISHED=1\n")
+                  ef.write(f"IOS_EXTERNAL_STATE={ext_state}\n")
           PY
+
+      - name: Update latest.json with published iOS build
+        if: github.event_name != 'pull_request' && env.IOS_PUBLISHED == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IOS_TESTFLIGHT_URL: ${{ vars.IOS_TESTFLIGHT_URL }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
+          if [[ -z "$TAG" ]]; then
+            echo "No published GitHub release found; skipping latest.json iOS update."
+            exit 0
+          fi
+          IOS_VER=$(sed -n 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"\([^"]*\)".*/\1/p' ios/project.yml | head -n 1)
+          MANIFEST="$RUNNER_TEMP/latest.json"
+          rm -f "$MANIFEST"
+          gh release download "$TAG" -p "latest.json" -O "$MANIFEST"
+          python3 - <<PY
+          import json, os
+          path = os.path.join(os.environ["RUNNER_TEMP"], "latest.json")
+          data = json.load(open(path))
+          ios = data.get("ios") or {}
+          ios["version"] = "${IOS_VER}" or ios.get("version") or "0.1.0"
+          ios["build"] = os.environ["BUILD_NUM"]
+          ios["commit"] = os.environ["GITHUB_SHA"][:12]
+          tf_url = os.environ.get("IOS_TESTFLIGHT_URL", "").strip()
+          if tf_url:
+              ios["testflight_url"] = tf_url
+          elif not ios.get("testflight_url"):
+              ios["testflight_url"] = "https://testflight.apple.com/join/DXfap1Ku"
+          if not ios.get("release_url"):
+              ios["release_url"] = data.get("release_url", "")
+          data["ios"] = ios
+          with open(path, "w") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          print("Updated latest.json ios block:", json.dumps(ios))
+          PY
+          gh release upload "$TAG" "$MANIFEST" --clobber
 
       - name: Clean up signing artifacts
         if: always()

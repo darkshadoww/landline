@@ -184,3 +184,25 @@ func TestCheckAndInstallAtomicSwap(t *testing.T) {
 		t.Fatalf("expected NEW_BUILD in updated plist, got: %s", string(b))
 	}
 }
+
+func TestTriggerCheckIfStale(t *testing.T) {
+	mgr := New(nil, "0.3.0", "aaaa111", "")
+	// No prior check -> triggers immediately.
+	mgr.TriggerCheckIfStale(15 * 60 * 1e9)
+	select {
+	case <-mgr.triggerCh:
+	default:
+		t.Fatal("expected TriggerCheckIfStale to enqueue when never checked")
+	}
+
+	// Recent check -> does not trigger.
+	mgr.mu.Lock()
+	mgr.lastCheck = "2099-01-01T00:00:00Z"
+	mgr.mu.Unlock()
+	mgr.TriggerCheckIfStale(15 * 60 * 1e9)
+	select {
+	case <-mgr.triggerCh:
+		t.Fatal("expected TriggerCheckIfStale not to trigger for fresh check")
+	default:
+	}
+}

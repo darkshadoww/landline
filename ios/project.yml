@@ -53,6 +53,8 @@ targets:
             CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:
               - landline
+        LSApplicationQueriesSchemes:
+          - itms-beta
         UIApplicationShortcutItems:
           - UIApplicationShortcutItemType: listen
             UIApplicationShortcutItemTitle: Listen

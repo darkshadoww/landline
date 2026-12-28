@@ -13,6 +13,7 @@ final class SettingsModel {
     private(set) var loaded = false
     private(set) var controlInstalled = false
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
+    private(set) var dismissedUpdateSig: String = UserDefaults.standard.string(forKey: "landline.dismissed_ios_update") ?? ""
     var error: LandlineError?
 
     var notificationsGranted: Bool {
@@ -122,6 +123,50 @@ final class SettingsModel {
 
     var testFlightURL: URL {
         updateURL ?? URL(string: "https://testflight.apple.com/join/DXfap1Ku")!
+    }
+
+    /// Deep-link variant (`itms-beta://`) so tapping Update jumps straight into the TestFlight app
+    /// instead of bouncing through Safari.
+    var directTestFlightURL: URL? {
+        let web = testFlightURL
+        guard var comps = URLComponents(url: web, resolvingAgainstBaseURL: false),
+              comps.host?.lowercased() == "testflight.apple.com" else {
+            return nil
+        }
+        comps.scheme = "itms-beta"
+        return comps.url
+    }
+
+    var currentUpdateSignature: String? {
+        guard updateAvailable, let info = iosUpdate else { return nil }
+        return "\(info.latestVersion ?? appVersion):\(info.latestBuild ?? "")"
+    }
+
+    var showHomeUpdateBanner: Bool {
+        guard updateAvailable, let sig = currentUpdateSignature else { return false }
+        return dismissedUpdateSig != sig
+    }
+
+    func dismissHomeUpdateBanner() {
+        guard let sig = currentUpdateSignature else { return }
+        dismissedUpdateSig = sig
+        UserDefaults.standard.set(sig, forKey: "landline.dismissed_ios_update")
+    }
+
+    /// Opens TestFlight directly (`itms-beta://`), falling back to the HTTPS TestFlight page if needed.
+    func openTestFlightUpdate() {
+        let fallback = testFlightURL
+        guard let direct = directTestFlightURL else {
+            UIApplication.shared.open(fallback)
+            return
+        }
+        UIApplication.shared.open(direct, options: [:]) { opened in
+            if !opened {
+                Task { @MainActor in
+                    UIApplication.shared.open(fallback)
+                }
+            }
+        }
     }
 
     var latestBuildLabel: String? {

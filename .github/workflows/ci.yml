@@ -12,22 +12,27 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (macOS)
-    runs-on: macos-26
-    timeout-minutes: 15
+    runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
       - name: Build all Go packages
         run: go build ./...
 
-      - name: Compile macOS Swift app
-        run: swiftc -O -o "$RUNNER_TEMP/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+      - name: Compile macOS Swift app and gate driver
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+          swiftc -O -o "$RUNNER_TEMP/landline-gate-driver" app/GateDriver/main.swift \
+            -framework AppKit -framework CoreGraphics -framework CoreMedia -framework CoreVideo \
+            -framework CoreImage -framework ImageIO -framework ScreenCaptureKit \
+            -framework ApplicationServices -framework UniformTypeIdentifiers
 
       - name: Run race-checked tests
         run: |

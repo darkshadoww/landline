@@ -28,7 +28,7 @@ const (
 	DefaultManifestURL = "https://github.com/darkshadoww/landline/releases/latest/download/latest.json"
 	maxManifestBytes   = 1 << 20   // 1 MiB
 	maxArchiveBytes    = 250 << 20 // 250 MiB
-	checkInterval      = 3 * time.Hour
+	checkInterval      = 30 * time.Minute
 	startupDelay       = 30 * time.Second
 	wakePollInterval   = time.Minute
 	wakeJumpThreshold  = 2 * time.Minute
@@ -118,6 +118,25 @@ func (m *Manager) TriggerCheck() {
 	case m.triggerCh <- struct{}{}:
 	default:
 	}
+}
+
+// TriggerCheckIfStale triggers a non-blocking background update check when no check
+// has succeeded within maxAge (and no check/install is already in progress).
+func (m *Manager) TriggerCheckIfStale(maxAge time.Duration) {
+	if m == nil || os.Getenv("LANDLINE_NO_UPDATE_CHECK") == "1" {
+		return
+	}
+	m.mu.Lock()
+	busy := m.installing || m.state == "checking"
+	last := m.lastCheck
+	m.mu.Unlock()
+	if busy {
+		return
+	}
+	if t, ok := parseReleaseTime(last); ok && time.Since(t) < maxAge {
+		return
+	}
+	m.TriggerCheck()
 }
 
 func ManifestURL() string {

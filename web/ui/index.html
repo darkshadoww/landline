@@ -480,6 +480,7 @@ img.qr{width:220px;height:220px;image-rendering:pixelated;border:8px solid #fff;
 
   <main id="app" hidden>
     <nav id="mainNav" role="tablist" aria-label="Landline sections"></nav>
+    <div id="homeUpdateBanner" hidden style="margin-bottom:14px"></div>
 
     <section id="v-perms" role="tabpanel" hidden>
       <div class="card"><h2>Mac permissions</h2><div id="mpBox"></div></div>
@@ -487,7 +488,6 @@ img.qr{width:220px;height:220px;image-rendering:pixelated;border:8px solid #fff;
     </section>
 
     <section id="v-dash" role="tabpanel" hidden>
-      <div id="homeUpdateBanner" hidden style="margin-bottom:14px"></div>
       <div class="grid">
         <div class="card"><h2>Sources</h2><div id="sources"></div><div class="out" id="srcTestOut" style="margin-top:8px"></div></div>
         <div class="card"><h2>Agents</h2><div id="agents"></div></div>
@@ -3920,6 +3920,7 @@ window.addEventListener("focus",()=>{
   setInterval(()=>{if(document.hidden||view!=="sources") return;loadGcloud();if(!gmPoll) renderGmail()},3000);
   setInterval(()=>{if(document.hidden||view!=="rules") return;loadRules(true)},4000);
   setInterval(()=>{if(!document.hidden) loadUpdates(true)},300000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden) loadUpdates(true)});
 })();
 window.LL={api,esc,toast,errOut,line,busyLine,copyText,fmtDateTime,fmtDate,fmtTime,isOnboarding:()=>!setupDone,go:show,setVoicePaired:n=>{voicePairedCount=Number(n)||0;if(!setupDone) renderNav()}};
 </script>

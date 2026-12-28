@@ -51,7 +51,9 @@ func (s *Server) updaterMgr() *updater.Manager {
 }
 
 func (s *Server) iosUpdateMetadata() *iosUpdateInfo {
-	st := s.updaterMgr().Status()
+	mgr := s.updaterMgr()
+	mgr.TriggerCheckIfStale(15 * time.Minute)
+	st := mgr.Status()
 	if st.Latest == nil {
 		return nil
 	}
@@ -85,7 +87,9 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "use GET", "")
 		return
 	}
-	st := s.updaterMgr().Status()
+	mgr := s.updaterMgr()
+	mgr.TriggerCheckIfStale(15 * time.Minute)
+	st := mgr.Status()
 	writeJSON(w, 200, map[string]any{
 		"ok":     true,
 		"status": st,
