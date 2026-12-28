@@ -18,7 +18,10 @@ configFiles:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.0"
+    # Keep MARKETING_VERSION aligned with the approved Public Beta TestFlight train (0.1.0)
+    # so every pushed build distributes automatically to Public Beta without triggering a new
+    # Apple Beta App Review hold. Bump only when intentionally submitting a new review train.
+    MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "2"
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1"
