@@ -29,6 +29,7 @@ type Driver interface {
 	Stop() error
 	SetHandlers(onFrame func([]byte), onEvent func(map[string]any))
 	Permissions(ctx context.Context) Permissions
+	RequestPermission(ctx context.Context, perm string) (granted bool, requested bool, err error)
 }
 
 // FindDriverBinary locates the bundled landline-gate-driver binary.
@@ -111,6 +112,40 @@ func (d *SubprocessDriver) Permissions(ctx context.Context) Permissions {
 		p.Accessibility = parsed.Accessibility
 	}
 	return p
+}
+
+func (d *SubprocessDriver) RequestPermission(ctx context.Context, perm string) (bool, bool, error) {
+	flag := ""
+	switch perm {
+	case "accessibility":
+		flag = "--request-accessibility"
+	case "screen_recording":
+		flag = "--request-screen-recording"
+	default:
+		return false, false, fmt.Errorf("unsupported permission %q", perm)
+	}
+	bin := d.resolveBin()
+	if bin == "" {
+		return false, false, errors.New("landline-gate-driver binary not found")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, bin, flag).Output()
+	if err != nil {
+		return false, true, fmt.Errorf("driver %s failed: %w", flag, err)
+	}
+	var parsed struct {
+		ScreenRecording bool `json:"screen_recording"`
+		Accessibility   bool `json:"accessibility"`
+		Requested       bool `json:"requested"`
+	}
+	if json.Unmarshal(out, &parsed) != nil {
+		return false, true, nil
+	}
+	if perm == "accessibility" {
+		return parsed.Accessibility, parsed.Requested, nil
+	}
+	return parsed.ScreenRecording, parsed.Requested, nil
 }
 
 func (d *SubprocessDriver) ensureRunningLocked() error {

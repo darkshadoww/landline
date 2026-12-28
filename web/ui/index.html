@@ -785,6 +785,8 @@ const MP_TIPS={
   full_disk_access:"Lets Landline read your local Apple Messages and Call History. Click Open Settings, then enable Landline.",
   contacts:"Lets Landline match phone numbers and emails to contact names so it tells known people apart from strangers.",
   automation:"Lets Landline send replies through Apple Messages when you allow an agent to send.",
+  screen_recording:"Lets Landline capture focused browser verification regions.",
+  accessibility:"Lets Landline send clicks and keystrokes during browser verification.",
   start_at_login:"Automatically starts Landline in the background when you sign in to your Mac."
 };
 const BATCH_STATE_LABELS={acked:"Handled",delivered:"Delivered",delivering:"Delivering",ready:"Queued",open:"Collecting",waiting:"Waiting",skipped:"Skipped",stalled:"Timed out",failed:"Failed"};
@@ -1075,7 +1077,7 @@ async function loadMP(){
   try{
     const j=await api("/v1/permissions");
     mp=j&&j.full_disk_access?j:null;
-    const nextKey=mp?`${!!mp.full_disk_access.granted}:${!!(mp.contacts||{}).granted}:${!!(mp.automation||{}).granted}:${!!(mp.start_at_login||{}).on}`:"";
+    const nextKey=mp?`${!!mp.full_disk_access.granted}:${!!(mp.contacts||{}).granted}:${!!(mp.automation||{}).granted}:${!!(mp.screen_recording||{}).granted}:${!!(mp.accessibility||{}).granted}:${!!(mp.start_at_login||{}).on}`:"";
     if(nextKey&&nextKey!==lastMpKey){
       const hadPrev=lastMpKey!=="";
       lastMpKey=nextKey;
@@ -1343,9 +1345,11 @@ function drawMP(){
   const fda=mp.full_disk_access||{};
   const contacts=mp.contacts||{};
   const auto=mp.automation||{};
+  const screenRec=mp.screen_recording||{};
+  const accessibility=mp.accessibility||{};
   const loginOn=!!(mp.start_at_login||{}).on;
-  const readyCount=(fda.granted?1:0)+(contacts.granted?1:0)+(loginOn?1:0);
-  const pct=Math.round((readyCount/3)*100);
+  const readyCount=(fda.granted?1:0)+(contacts.granted?1:0)+(loginOn?1:0)+(screenRec.granted?1:0)+(accessibility.granted?1:0);
+  const pct=Math.round((readyCount/5)*100);
   const appPath=app.path||"/Applications/Landline.app";
   const appName=appPath.split("/").pop()||"Landline.app";
   const showStage=!fda.granted||mpShowDrag;
@@ -1355,6 +1359,8 @@ function drawMP(){
 
   const fdaTip=fda.detail?(fda.granted?"Verified: "+fda.detail:"Check result: "+fda.detail):(fda.granted?"Granted":"Needs access");
   const contactsTip=contacts.detail?(contacts.granted?"Verified: "+contacts.detail:"Check result: "+contacts.detail):(contacts.granted?"Granted":"Needs access");
+  const screenRecTip=screenRec.detail||(screenRec.granted?"Granted":"Needs access");
+  const accessibilityTip=accessibility.detail||(accessibility.granted?"Granted":"Needs access");
   const autoTip=auto.detail||(auto.granted?"Granted":"Optional");
 
   const dragStage=showStage?`<div class="fda-stage">
@@ -1387,9 +1393,9 @@ function drawMP(){
   const html=(app.in_applications===false?`<div class="notice warn"><div><b>Move to Applications:</b> Landline is running from <code>${esc(app.path||"another folder")}</code>. Move it to <code>/Applications</code> so macOS keeps permissions across updates.</div></div>`:"")
     +`<div class="perm-head">
         <div class="perm-head-meta">Texts, calls, contacts, and mail stay local on this Mac.</div>
-        <span class="perm-count ${readyCount===3?"ok":""}">${readyCount===3?"All 3 ready":`${readyCount} of 3 ready`}</span>
+        <span class="perm-count ${readyCount===5?"ok":""}">${readyCount===5?"All 5 ready":`${readyCount} of 5 ready`}</span>
       </div>
-      <div class="perm-track" role="progressbar" aria-valuemin="0" aria-valuemax="3" aria-valuenow="${readyCount}"><div class="perm-fill" style="width:${pct}%"></div></div>`
+      <div class="perm-track" role="progressbar" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${readyCount}"><div class="perm-fill" style="width:${pct}%"></div></div>`
     +`<div class="perm-list-row mprow">
         ${badge("1",fda.granted)}
         <div class="perm-list-text">
@@ -1419,6 +1425,22 @@ function drawMP(){
         <button type="button" class="sw" role="switch" aria-checked="${loginOn}" aria-label="Start at login" data-login-toggle="${!loginOn}" ${busyToggles.has("login")?"disabled":""}></button>
       </div>${mpNoteFor("start_at_login")}`
     +`<div class="perm-list-row mprow">
+        ${badge("4",screenRec.granted)}
+        <div class="perm-list-text">
+          <div class="perm-list-name">Screen Recording ${infoDot(MP_TIPS.screen_recording||"")}</div>
+        </div>
+        ${pill(screenRec.granted,"Granted","Needs access",screenRecTip)}
+        ${!screenRec.granted?`<button type="button" class="kill primary" data-mpreq="screen_recording" ${mpBusy==="screen_recording"?"disabled":""}>${mpBusy==="screen_recording"?"Waiting for macOS…":"Request Access"}</button><button type="button" class="kill" data-mpopen="screen_recording">Open Settings</button>`:""}
+      </div>${mpNoteFor("screen_recording")}`
+    +`<div class="perm-list-row mprow">
+        ${badge("5",accessibility.granted)}
+        <div class="perm-list-text">
+          <div class="perm-list-name">Accessibility ${infoDot(MP_TIPS.accessibility||"")}</div>
+        </div>
+        ${pill(accessibility.granted,"Granted","Needs access",accessibilityTip)}
+        ${!accessibility.granted?`<button type="button" class="kill primary" data-mpreq="accessibility" ${mpBusy==="accessibility"?"disabled":""}>${mpBusy==="accessibility"?"Waiting for macOS…":"Request Access"}</button><button type="button" class="kill" data-mpopen="accessibility">Open Settings</button>`:""}
+      </div>${mpNoteFor("accessibility")}`
+    +`<div class="perm-list-row mprow">
         ${badge("•",auto.granted)}
         <div class="perm-list-text">
           <div class="perm-list-name">Automation (Messages) ${infoDot(MP_TIPS.automation||"")}</div>
@@ -1431,6 +1453,8 @@ function drawMP(){
         <div class="acts">
           <button type="button" class="kill" data-mpreset="full_disk_access">Reset Full Disk Access</button>
           <button type="button" class="kill" data-mpreset="contacts">Reset Contacts</button>
+          <button type="button" class="kill" data-mpreset="screen_recording">Reset Screen Recording</button>
+          <button type="button" class="kill" data-mpreset="accessibility">Reset Accessibility</button>
           <button type="button" class="kill" data-mpreset="automation">Reset Automation</button>
         </div>
       </details>`;
@@ -1463,8 +1487,8 @@ function drawMP(){
 
 async function requestMacPerm(perm){
   const note=html=>{mpNote={k:perm,html}};
-  if(inMacApp&&(perm==="contacts"||perm==="automation")){
-    window.webkit.messageHandlers.landline.postMessage("request-"+perm);
+  if(inMacApp&&(perm==="contacts"||perm==="automation"||perm==="accessibility"||perm==="screen_recording")){
+    window.webkit.messageHandlers.landline.postMessage("request-"+perm.replace("_","-"));
     note(line("ok","Requested from macOS. Approve the prompt when it appears."));
     setTimeout(async()=>{await loadMP();mpShown="";drawMP()},1500);
     mpShown="";drawMP();return;
@@ -3758,9 +3782,9 @@ async function loadBrowserGate(){
     const j=await api("/v1/browser-gate/config");
     const cfg=j.config||{}, perms=j.permissions||{}, sess=j.sessions||[];
     const ttl=cfg.default_ttl_seconds||300;
-    let html=`<div class="row"><span class="lamp ${cfg.enabled?"ok":""}"></span><span class="lbl">Remote verification</span><span class="det">${cfg.enabled?"Enabled (paired iPhone only)":"Off"}</span><button type="button" class="kill ${cfg.enabled?"danger":"primary"}" id="bgToggle">${cfg.enabled?"Disable":"Enable"}</button></div>`;
-    html+=`<div class="row" style="margin-top:8px"><span class="lamp ${perms.screen_recording?"ok":"bad"}"></span><span class="lbl">Screen Recording</span><span class="det">${perms.screen_recording?"Granted":(perms.driver_found?"Needed for focused capture":"Driver missing")}</span>${perms.screen_recording?"":`<button type="button" class="kill" data-bgperm="screen_recording">Open Settings</button>`}</div>`;
-    html+=`<div class="row"><span class="lamp ${perms.accessibility?"ok":"bad"}"></span><span class="lbl">Accessibility</span><span class="det">${perms.accessibility?"Granted":"Needed for clicks and typing"}</span>${perms.accessibility?"":`<button type="button" class="kill" data-bgperm="accessibility">Open Settings</button>`}</div>`;
+    let html=`<div class="row"><span class="lamp ${cfg.enabled?"ok":""}"></span><span class="lbl">Remote verification</span><span class="det">${cfg.enabled?"Enabled":"Off"}</span><button type="button" class="kill ${cfg.enabled?"danger":"primary"}" id="bgToggle">${cfg.enabled?"Disable":"Enable"}</button></div>`;
+    html+=`<div class="row" style="margin-top:8px"><span class="lamp ${perms.screen_recording?"ok":"bad"}"></span><span class="lbl">Screen Recording</span><span class="det">${perms.screen_recording?"Granted":(perms.driver_found?"Needs access":"Driver missing")}</span>${perms.screen_recording?"":`<button type="button" class="kill primary" data-bgreq="screen_recording">Request Access</button><button type="button" class="kill" data-bgperm="screen_recording">Open Settings</button>`}</div>`;
+    html+=`<div class="row"><span class="lamp ${perms.accessibility?"ok":"bad"}"></span><span class="lbl">Accessibility</span><span class="det">${perms.accessibility?"Granted":"Needs access"}</span>${perms.accessibility?"":`<button type="button" class="kill primary" data-bgreq="accessibility">Request Access</button><button type="button" class="kill" data-bgperm="accessibility">Open Settings</button>`}</div>`;
     html+=`<div class="row" style="margin-top:8px"><span class="lbl">Session timeout</span><select id="bgTtl" style="margin:0;width:120px">${[180,300,600,900].map(s=>`<option value="${s}" ${ttl===s?"selected":""}>${Math.round(s/60)} min</option>`).join("")}</select><span class="det">Auto-closes when solved or idle</span><button type="button" class="kill" id="bgSaveTtl">Save</button></div>`;
     if(sess.length){
       html+=`<div style="margin-top:10px">`+sess.map(s=>`<div class="row"><span class="lamp busy"></span><span class="lbl">${esc(s.title||s.id)}</span><span class="det">${esc(s.status)} · tab ${esc(s.page_id)}</span><button type="button" class="kill danger" data-bgrevoke="${esc(s.id)}">Revoke</button></div>`).join("")+`</div>`;
@@ -3789,6 +3813,15 @@ async function loadBrowserGate(){
       }catch(err){out.innerHTML=errOut(err)}
       sbtn.disabled=false;
     };
+    box.querySelectorAll("[data-bgreq]").forEach(b=>b.onclick=async()=>{
+      b.disabled=true;
+      try{
+        const j=await api("/v1/permissions/request","POST",{permission:b.dataset.bgreq});
+        out.innerHTML=line(j.granted?"ok":"warn",j.detail||"Requested from macOS.");
+        loadBrowserGate(); loadMP();
+      }catch(err){out.innerHTML=errOut(err)}
+      b.disabled=false;
+    });
     box.querySelectorAll("[data-bgperm]").forEach(b=>b.onclick=async()=>{
       try{ await api("/v1/permissions/open","POST",{pane:b.dataset.bgperm}); }catch(err){out.innerHTML=errOut(err)}
     });

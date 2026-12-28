@@ -162,6 +162,10 @@ func (m *Manager) Permissions(ctx context.Context) Permissions {
 	return m.driver.Permissions(ctx)
 }
 
+func (m *Manager) RequestPermission(ctx context.Context, perm string) (bool, bool, error) {
+	return m.driver.RequestPermission(ctx, perm)
+}
+
 func (m *Manager) Shutdown() {
 	m.closedOnce.Do(func() {
 		close(m.stopSweep)

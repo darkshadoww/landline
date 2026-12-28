@@ -1,5 +1,6 @@
 // Landline.app: a menu-bar wrapper around the landline daemon, its local dashboard,
 // and an upfront macOS permissions sheet (with native drag-and-drop for Full Disk Access).
+import ApplicationServices
 import Cocoa
 import Contacts
 import WebKit
@@ -709,6 +710,17 @@ final class PermissionsController: NSWindowController {
         }
     }
 
+    @objc func requestAccessibility() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+        DispatchQueue.main.async { self.refresh() }
+    }
+
+    @objc func requestScreenRecording() {
+        _ = CGRequestScreenCaptureAccess()
+        DispatchQueue.main.async { self.refresh() }
+    }
+
     @objc private func resetFullDiskAccess() {
         confirmAndReset(service: "full_disk_access", tccService: "SystemPolicyAllFiles", label: "Full Disk Access", settingsAnchor: "Privacy_AllFiles")
     }
@@ -1112,6 +1124,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 self.ensurePermsController().requestContacts()
             case "request-automation":
                 self.ensurePermsController().requestAutomation()
+            case "request-accessibility":
+                self.ensurePermsController().requestAccessibility()
+            case "request-screen-recording":
+                self.ensurePermsController().requestScreenRecording()
             default:
                 break
             }

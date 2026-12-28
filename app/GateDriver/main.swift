@@ -21,6 +21,28 @@ if CommandLine.arguments.contains("--check-permissions") {
     exit(0)
 }
 
+// CLI native macOS prompt modes: registers Landline in System Settings and pops macOS's prompt.
+if CommandLine.arguments.contains("--request-accessibility") {
+    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+    let ax = AXIsProcessTrustedWithOptions(opts)
+    let payload: [String: Any] = ["accessibility": ax, "requested": true]
+    if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+       let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+    exit(0)
+}
+
+if CommandLine.arguments.contains("--request-screen-recording") {
+    let granted = CGRequestScreenCaptureAccess()
+    let payload: [String: Any] = ["screen_recording": granted, "requested": true]
+    if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+       let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
+    exit(0)
+}
+
 // Binary stdout writer: [4-byte tag "FRAM"|"JSON"][4-byte big-endian uint32 len][payload]
 final class WireWriter {
     private let lock = NSLock()

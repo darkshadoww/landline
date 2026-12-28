@@ -65,6 +65,10 @@ func (f *fakeGateDriver) Permissions(ctx context.Context) browsergate.Permission
 	return browsergate.Permissions{DriverFound: true, ScreenRecording: true, Accessibility: true}
 }
 
+func (f *fakeGateDriver) RequestPermission(ctx context.Context, perm string) (bool, bool, error) {
+	return true, true, nil
+}
+
 type fakeGateInspector struct {
 	mu          sync.Mutex
 	solved      bool

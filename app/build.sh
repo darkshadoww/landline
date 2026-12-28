@@ -35,8 +35,8 @@ if [[ $MODE == --notarize || ${LANDLINE_UNIVERSAL:-0} == 1 ]]; then
   lipo -create -output bin/landline dist/landline-arm64 dist/landline-amd64
   rm -f dist/landline-arm64 dist/landline-amd64
   cp bin/landline "$OUT/Contents/MacOS/landline"
-  swiftc -O -target arm64-apple-macos13.0 -o dist/LandlineApp-arm64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
-  swiftc -O -target x86_64-apple-macos13.0 -o dist/LandlineApp-amd64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+  swiftc -O -target arm64-apple-macos13.0 -o dist/LandlineApp-arm64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts -framework ApplicationServices
+  swiftc -O -target x86_64-apple-macos13.0 -o dist/LandlineApp-amd64 app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts -framework ApplicationServices
   lipo -create -output "$OUT/Contents/MacOS/LandlineApp" dist/LandlineApp-arm64 dist/LandlineApp-amd64
   rm -f dist/LandlineApp-arm64 dist/LandlineApp-amd64
   GATE_FW=(-framework AppKit -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ScreenCaptureKit -framework ApplicationServices -framework UniformTypeIdentifiers)
@@ -49,7 +49,7 @@ if [[ $MODE == --notarize || ${LANDLINE_UNIVERSAL:-0} == 1 ]]; then
 else
   go build -trimpath -ldflags "$LDFLAGS" -o bin/landline ./cmd/landline
   cp bin/landline "$OUT/Contents/MacOS/landline"
-  swiftc -O -o "$OUT/Contents/MacOS/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts
+  swiftc -O -o "$OUT/Contents/MacOS/LandlineApp" app/Landline/main.swift -framework Cocoa -framework WebKit -framework Contacts -framework ApplicationServices
   GATE_FW=(-framework AppKit -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework CoreImage -framework ImageIO -framework ScreenCaptureKit -framework ApplicationServices -framework UniformTypeIdentifiers)
   swiftc -O -o bin/landline-gate-driver app/GateDriver/main.swift "${GATE_FW[@]}"
   cp bin/landline-gate-driver "$OUT/Contents/MacOS/landline-gate-driver"

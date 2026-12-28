@@ -66,8 +66,8 @@ func TestMacPermissionsShapeWithReadableFixtures(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("status %d %v", code, body)
 	}
-	if len(body) != 5 {
-		t.Fatalf("the answer must have exactly 5 keys: %v", body)
+	if len(body) != 7 {
+		t.Fatalf("the answer must have exactly 7 keys: %v", body)
 	}
 	if granted, detail := perm(t, body, "full_disk_access"); !granted || !strings.Contains(detail, "read works") {
 		t.Fatalf("full disk access with readable fixtures: %v %q", granted, detail)
@@ -77,6 +77,12 @@ func TestMacPermissionsShapeWithReadableFixtures(t *testing.T) {
 	}
 	if granted, detail := perm(t, body, "automation"); granted || detail == "" {
 		t.Fatalf("automation must not be granted without a TCC row: %v %q", granted, detail)
+	}
+	if _, detail := perm(t, body, "screen_recording"); detail == "" {
+		t.Fatalf("screen_recording detail missing: %v", body["screen_recording"])
+	}
+	if _, detail := perm(t, body, "accessibility"); detail == "" {
+		t.Fatalf("accessibility detail missing: %v", body["accessibility"])
 	}
 	login, _ := body["start_at_login"].(map[string]any)
 	if _, ok := login["on"].(bool); !ok || len(login) != 1 {
@@ -195,11 +201,19 @@ func TestMacPermissionsOpenReportsTheURLAndOpensNothing(t *testing.T) {
 		"full_disk_access": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
 		"contacts":         "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts",
 		"automation":       "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
+		"screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+		"accessibility":    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
 	}
 	for pane, url := range want {
 		code, body, _ := e.do("POST", "/v1/permissions/open", "admin-secret", map[string]string{"pane": pane})
 		if code != 200 || body["url"] != url || body["opened"] != false || body["ok"] != true {
 			t.Fatalf("open %s: %d %v", pane, code, body)
+		}
+	}
+	for _, permName := range []string{"accessibility", "screen_recording"} {
+		code, body, _ := e.do("POST", "/v1/permissions/request", "admin-secret", map[string]string{"permission": permName})
+		if code != 200 || body["ok"] != true || body["requested"] != false {
+			t.Fatalf("request %s in test mode: %d %v", permName, code, body)
 		}
 	}
 	for _, pane := range []string{"", "camera", "x-apple.systempreferences:evil", "../contacts"} {

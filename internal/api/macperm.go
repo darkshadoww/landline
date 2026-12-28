@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -169,10 +170,29 @@ func (s *Server) macPermissionState() map[string]any {
 		}
 	}
 
+	screenRec := macPerm{false, "Click Request Access to prompt macOS, or add Landline in System Settings -> Privacy & Security -> Screen & System Audio Recording."}
+	accessibility := macPerm{false, "Click Request Access to prompt macOS, or enable Landline in System Settings -> Privacy & Security -> Accessibility."}
+	if !testInstance() || os.Getenv("LANDLINE_GATE_DRIVER") != "" {
+		p := s.browserGate().Permissions(context.Background())
+		if !p.DriverFound {
+			screenRec = macPerm{false, "Capture driver not found in Landline.app"}
+			accessibility = macPerm{false, "Capture driver not found in Landline.app"}
+		} else {
+			if p.ScreenRecording {
+				screenRec = macPerm{true, "macOS confirms it now: Landline may capture screen regions"}
+			}
+			if p.Accessibility {
+				accessibility = macPerm{true, "macOS confirms it now: Landline may send clicks and keystrokes"}
+			}
+		}
+	}
+
 	return map[string]any{
 		"full_disk_access": fda,
 		"contacts":         contacts,
 		"automation":       automation,
+		"screen_recording": screenRec,
+		"accessibility":    accessibility,
 		"start_at_login":   map[string]any{"on": osx.AgentInstalled()},
 		"app":              osx.RunningApp(),
 	}
@@ -186,7 +206,7 @@ func (s *Server) macPermissions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.macPermissionState())
 }
 
-const permNames = "full_disk_access, contacts or automation"
+const permNames = "full_disk_access, contacts, automation, screen_recording or accessibility"
 
 // automationProof holds the time of the last real call to Messages that macOS allowed. Empty: none, or refused since.
 const automationProof = "perm.automation.event" // (not perm.automation.ok: that key held results of a probe that sent no Apple event)
@@ -240,8 +260,26 @@ func (s *Server) macPermissionsRequest(w http.ResponseWriter, r *http.Request) {
 		url, opened, _ := osx.OpenSettings("contacts")
 		writeJSON(w, 200, map[string]any{"ok": true, "permission": "contacts", "granted": false, "opened": opened, "url": url,
 			"detail": "Opened Contacts settings. If Landline is not listed, click Mac Permissions -> Allow Contacts in Landline.app to trigger the macOS prompt."})
+	case "accessibility", "screen_recording":
+		if osx.NoOpen() {
+			writeJSON(w, 200, map[string]any{"ok": true, "permission": perm, "granted": false, "requested": false, "detail": "skipped in test mode"})
+			return
+		}
+		granted, requested, err := s.browserGate().RequestPermission(r.Context(), perm)
+		s.S.Log("info", "permissions", perm+" requested", map[string]any{"granted": granted, "requested": requested})
+		if err != nil {
+			url, opened, _ := osx.OpenSettings(perm)
+			writeJSON(w, 200, map[string]any{"ok": true, "permission": perm, "granted": false, "requested": requested, "opened": opened, "url": url,
+				"detail": "Opened System Settings. Enable Landline there to finish."})
+			return
+		}
+		detail := "macOS prompt triggered. Enable Landline in the dialog or System Settings."
+		if granted {
+			detail = "Permission granted"
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "permission": perm, "granted": granted, "requested": requested, "detail": detail})
 	default:
-		fail(w, 400, "unknown permission "+perm, "use automation or contacts")
+		fail(w, 400, "unknown permission "+perm, "use automation, contacts, screen_recording or accessibility")
 	}
 }
 
