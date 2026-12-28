@@ -27,10 +27,20 @@ final class PairedSession {
     private(set) var server: [Dispatch] = []
     /// Corrections learned from edits in this session, by dispatch id. They become the Learned chips.
     var learned: [String: [Correction]] = [:]
-    /// The pill selection. It is kept until the user changes it.
+    /// The pill selection. Defaults to Landline inbox; one-shot thread selections never persist across launches.
     var target: TargetSelection {
         didSet {
-            if let data = try? JSONEncoder().encode(target) { UserDefaults.standard.set(data, forKey: Self.targetKey) }
+            let persisted: TargetSelection = target.isOneShotTarget ? .inbox : target
+            if let data = try? JSONEncoder().encode(persisted) {
+                UserDefaults.standard.set(data, forKey: Self.targetKey)
+            }
+        }
+    }
+
+    /// Resets any one-shot thread or new-thread target back to Landline inbox.
+    func resetThreadTargetIfNeeded() {
+        if target.isOneShotTarget {
+            target = .inbox
         }
     }
 
@@ -52,10 +62,14 @@ final class PairedSession {
         client = LandlineClient(baseURL: pairing.serverURL, token: pairing.token)
         pending = PendingDispatchStore()
         if let data = UserDefaults.standard.data(forKey: Self.targetKey),
-           let saved = try? JSONDecoder().decode(TargetSelection.self, from: data) {
+           let saved = try? JSONDecoder().decode(TargetSelection.self, from: data),
+           !saved.isOneShotTarget {
             target = saved
         } else {
             target = .inbox
+            if let data = try? JSONEncoder().encode(TargetSelection.inbox) {
+                UserDefaults.standard.set(data, forKey: Self.targetKey)
+            }
         }
     }
 

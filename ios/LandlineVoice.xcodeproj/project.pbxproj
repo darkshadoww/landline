@@ -78,6 +78,7 @@
 		8645FFF4CBABEEDC3EABE891 /* TargetRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6523110416EA2885A44772AB /* TargetRow.swift */; };
 		87DB01CBD7DDAA09FCD9F5A0 /* BrowserGateStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BA100BE9C4E6BFC6D453DC7 /* BrowserGateStream.swift */; };
 		8D1269A8FCEED7D1E22893A1 /* RecordingIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E50457C44550004363986BC /* RecordingIntents.swift */; };
+		8DAC2171D5B8DDC4216382FD /* TargetRoutingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC2E2F75957BD3E274CDDB12 /* TargetRoutingUITests.swift */; };
 		91188DBDABD870B8BAD39B63 /* ActionCapsule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BA494866B0C05D512158D07 /* ActionCapsule.swift */; };
 		923FD1ED5838FA85EB6B5C3B /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 123CD7EFFE387BD818EB76DE /* SwiftUI.framework */; };
 		96585A2B53D7884B1C1D12D1 /* ListenHomeWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AB05179AEE59886B306276D /* ListenHomeWidget.swift */; };
@@ -250,6 +251,7 @@
 		C2C25988D84383B3D7AB4AB1 /* LandlineVoiceShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LandlineVoiceShare.entitlements; sourceTree = "<group>"; };
 		C47CE2CC8BDB9C8F466C9B00 /* BrowserGateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserGateView.swift; sourceTree = "<group>"; };
 		C52DF08E199018959AA7C91B /* SendToLandlineIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendToLandlineIntent.swift; sourceTree = "<group>"; };
+		CC2E2F75957BD3E274CDDB12 /* TargetRoutingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetRoutingUITests.swift; sourceTree = "<group>"; };
 		CD0A5E9FB5B595FB755707CC /* LLFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLFont.swift; sourceTree = "<group>"; };
 		D02DDD8256CCD67211D282CC /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		DA2BD6036D2777D8324B57E3 /* ListenIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenIntent.swift; sourceTree = "<group>"; };
@@ -581,6 +583,7 @@
 			children = (
 				5FCF2BFF93800B5748EBA67C /* NotificationPermissionUITests.swift */,
 				205E1B104F7EED1404AE0AD4 /* ShareSheetUITests.swift */,
+				CC2E2F75957BD3E274CDDB12 /* TargetRoutingUITests.swift */,
 			);
 			path = LandlineVoiceUITests;
 			sourceTree = "<group>";
@@ -859,6 +862,7 @@
 			files = (
 				3E5D394AFFB90AC46FF649C9 /* NotificationPermissionUITests.swift in Sources */,
 				05DA66A48E4E2C894F2B351D /* ShareSheetUITests.swift in Sources */,
+				8DAC2171D5B8DDC4216382FD /* TargetRoutingUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -420,11 +420,10 @@ final class BackgroundRecorder {
 
     // MARK: Saved state
 
-    /// The target that the pill shows in the app. The default is the Landline inbox.
+    /// Quick Record from the Action Button, Lock Screen, or Control Center always routes to
+    /// Landline inbox so a previously viewed or selected thread never hijacks background voice notes.
     private static func savedTarget() -> TargetSelection {
-        guard let data = UserDefaults.standard.data(forKey: PairedSession.targetKey),
-              let saved = try? JSONDecoder().decode(TargetSelection.self, from: data) else { return .inbox }
-        return saved
+        .inbox
     }
 
     /// Used only when the app has no session object. The session store is the owner of the queue.

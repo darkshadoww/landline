@@ -168,6 +168,11 @@ struct HomeView: View {
             guard !shown, scenePhase == .active, shouldPromptNotifications else { return }
             Task { await session.settings.requestNotificationsIfNotDetermined() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background && model.phase == .idle {
+                session.resetThreadTargetIfNeeded()
+            }
+        }
         .onChange(of: appState.pendingListen) { _, _ in consumeEntryActions() }
         .onChange(of: appState.pendingType) { _, _ in consumeEntryActions() }
     }

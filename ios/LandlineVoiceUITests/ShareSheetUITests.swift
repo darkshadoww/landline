@@ -62,6 +62,12 @@ final class ShareSheetUITests: XCTestCase {
         print("SHARE_TEST_PASS1 sawOpenAlert=\(sawOpenAlert1) openedMainApp=\(openedMainApp1)")
         XCTAssertTrue(openedMainApp1, "Landline main app did not open after share handoff!")
 
+        // On a fresh Simulator install, accept the system Microphone permission alert if shown.
+        let micAllow = springboard.buttons["Allow"].firstMatch
+        if micAllow.waitForExistence(timeout: 2) {
+            micAllow.tap()
+        }
+
         // Verify shared URL card is displayed in ShareComposerView
         let linkVisible = landlineApp.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'example.com'")).firstMatch
         XCTAssertTrue(linkVisible.waitForExistence(timeout: 5), "Shared example.com link not visible in Landline main app")

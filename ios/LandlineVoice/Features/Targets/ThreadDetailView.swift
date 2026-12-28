@@ -234,7 +234,6 @@ struct ThreadDetailView: View {
         do {
             let loaded = try await session.client.readThread(harness: harness, threadID: threadID, turns: 16)
             detail = loaded
-            session.target = .thread(harness: loaded.harness.isEmpty ? harness : loaded.harness, id: threadID, title: loaded.displayTitle)
             session.lamp = .connected
         } catch let err as LandlineError {
             error = err
@@ -254,7 +253,6 @@ struct ThreadDetailView: View {
         do {
             let sent = try await session.client.dispatch(text: trimmed, target: selection, source: "ios")
             session.upsert([sent])
-            session.target = selection
             replyText = ""
             Haptics.shared.routed()
             try? await Task.sleep(for: .milliseconds(600))

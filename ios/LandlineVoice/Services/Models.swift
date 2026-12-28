@@ -554,6 +554,15 @@ enum TargetSelection: Codable, Hashable {
 
     var autoRoute: Bool { self == .auto }
 
+    /// Specific thread and new-thread selections apply to one prompt, then return to Landline inbox
+    /// so later voice prompts or Action Button captures never silently route into an old thread.
+    var isOneShotTarget: Bool {
+        switch self {
+        case .thread, .newThread: return true
+        case .inbox, .auto, .agent: return false
+        }
+    }
+
     var mode: String {
         switch self {
         case .auto: return "direct"
