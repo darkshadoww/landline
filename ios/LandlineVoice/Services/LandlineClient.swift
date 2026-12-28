@@ -94,6 +94,14 @@ struct LandlineClient: Sendable {
 
     func status() async throws -> VoiceStatus { try await get("v1/voice/status") }
 
+    func registerPushToken(_ token: String, environment: String, bundleID: String) async throws {
+        let _: EmptyOK = try await send("POST", "v1/voice/push-token", json: [
+            "token": token,
+            "environment": environment,
+            "bundle_id": bundleID,
+        ])
+    }
+
     func updateConfig(
         provider: String? = nil,
         autoLearn: Bool? = nil,

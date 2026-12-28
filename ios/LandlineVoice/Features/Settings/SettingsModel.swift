@@ -78,8 +78,11 @@ final class SettingsModel {
     }
 
     func requestNotificationsPermission() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         await refreshNotificationsPermission()
+        if granted || notificationsGranted {
+            PushRegistrar.shared.registerForRemoteNotifications()
+        }
     }
 
     func requestNotificationsIfNotDetermined() async {

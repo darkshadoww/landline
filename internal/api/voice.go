@@ -20,6 +20,7 @@ import (
 
 	"github.com/delty/landline/internal/core"
 	"github.com/delty/landline/internal/osx"
+	"github.com/delty/landline/internal/push"
 	"github.com/delty/landline/internal/store"
 	"github.com/delty/landline/internal/threads"
 	"github.com/delty/landline/internal/voice"
@@ -29,11 +30,61 @@ import (
 const voiceDevicesKVKey = "voice.devices"
 
 type pairedVoiceDevice struct {
-	ID        string `json:"id"`
-	AgentID   string `json:"agent_id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-	LastSeen  string `json:"last_seen"`
+	ID            string `json:"id"`
+	AgentID       string `json:"agent_id"`
+	Name          string `json:"name"`
+	CreatedAt     string `json:"created_at"`
+	LastSeen      string `json:"last_seen"`
+	PushToken     string `json:"push_token,omitempty"`
+	PushEnv       string `json:"push_env,omitempty"`
+	PushBundleID  string `json:"push_bundle_id,omitempty"`
+	PushUpdatedAt string `json:"push_updated_at,omitempty"`
+}
+
+type publicVoiceDevice struct {
+	ID            string `json:"id"`
+	AgentID       string `json:"agent_id"`
+	Name          string `json:"name"`
+	CreatedAt     string `json:"created_at"`
+	LastSeen      string `json:"last_seen"`
+	PushReady     bool   `json:"push_ready"`
+	PushEnv       string `json:"push_env,omitempty"`
+	PushUpdatedAt string `json:"push_updated_at,omitempty"`
+}
+
+func (s *Server) publicVoiceDevices() []publicVoiceDevice {
+	raw := s.loadVoiceDevices()
+	out := make([]publicVoiceDevice, 0, len(raw))
+	for _, d := range raw {
+		out = append(out, publicVoiceDevice{
+			ID:            d.ID,
+			AgentID:       d.AgentID,
+			Name:          d.Name,
+			CreatedAt:     d.CreatedAt,
+			LastSeen:      d.LastSeen,
+			PushReady:     strings.TrimSpace(d.PushToken) != "",
+			PushEnv:       d.PushEnv,
+			PushUpdatedAt: d.PushUpdatedAt,
+		})
+	}
+	return out
+}
+
+func (s *Server) clearVoiceDevicePushToken(agentID string) {
+	list := s.loadVoiceDevices()
+	changed := false
+	for i := range list {
+		if list[i].AgentID == agentID && list[i].PushToken != "" {
+			list[i].PushToken = ""
+			list[i].PushEnv = ""
+			list[i].PushBundleID = ""
+			list[i].PushUpdatedAt = ""
+			changed = true
+		}
+	}
+	if changed {
+		s.saveVoiceDevices(list)
+	}
 }
 
 func (s *Server) voiceMgr() *voice.Manager {
@@ -50,6 +101,7 @@ func (s *Server) voiceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/voice/pair/complete", s.voicePairComplete)
 	mux.HandleFunc("/v1/voice/open-xcode", s.localAdmin(s.voiceOpenXcode))
 	mux.HandleFunc("/v1/voice/status", s.voiceAuth(s.voiceStatus))
+	mux.HandleFunc("/v1/voice/push-token", s.voiceAuth(s.voicePushToken))
 	mux.HandleFunc("/v1/voice/config", s.voiceAuth(s.voiceConfig))
 	mux.HandleFunc("/v1/voice/targets", s.voiceAuth(s.voiceTargets))
 	mux.HandleFunc("/v1/voice/thread", s.voiceAuth(s.voiceThread))
@@ -319,13 +371,81 @@ func (s *Server) voiceStatus(w http.ResponseWriter, r *http.Request, c *caller) 
 		"vocab_count":        len(vocab.Terms),
 		"correction_count":   len(vocab.Corrections),
 		"stats":              vocab.Stats,
-		"paired_devices":     s.loadVoiceDevices(),
+		"paired_devices":     s.publicVoiceDevices(),
 		"recent_dispatches":  mgr.Dispatches(10),
 		"has_ios_project":    findIOSXcodeProject() != "",
 		"ios_install":        currentIOSInstallStatus(),
 		"ios_update":         s.iosUpdateMetadata(),
 		"browser_gate":       s.browserGateSummary(r.Context()),
 	})
+}
+
+// POST /v1/voice/push-token (paired iPhone Bearer token) — registers or clears an APNs device token.
+func (s *Server) voicePushToken(w http.ResponseWriter, r *http.Request, c *caller) {
+	if r.Method != http.MethodPost {
+		fail(w, 405, "use POST", "")
+		return
+	}
+	if c.agent == nil {
+		fail(w, 400, "device token required", "call from a paired Landline iOS device")
+		return
+	}
+	var req struct {
+		Token       string `json:"token"`
+		Environment string `json:"environment"`
+		BundleID    string `json:"bundle_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		fail(w, 400, "invalid JSON", "")
+		return
+	}
+	tok := strings.TrimSpace(req.Token)
+	if tok != "" && !push.IsValidDeviceToken(tok) {
+		fail(w, 400, "invalid APNs device token", "pass a hex-encoded APNs device token")
+		return
+	}
+	env := push.NormalizeEnv(req.Environment)
+	bundleID := strings.TrimSpace(req.BundleID)
+	if len(bundleID) > 120 {
+		bundleID = bundleID[:120]
+	}
+
+	list := s.loadVoiceDevices()
+	found := false
+	now := store.Now()
+	for i := range list {
+		if list[i].AgentID == c.agent.ID {
+			list[i].PushToken = tok
+			if tok != "" {
+				list[i].PushEnv = env
+				list[i].PushBundleID = bundleID
+				list[i].PushUpdatedAt = now
+			} else {
+				list[i].PushEnv = ""
+				list[i].PushBundleID = ""
+				list[i].PushUpdatedAt = ""
+			}
+			list[i].LastSeen = now
+			found = true
+			break
+		}
+	}
+	if !found {
+		list = append(list, pairedVoiceDevice{
+			ID:            c.agent.ID,
+			AgentID:       c.agent.ID,
+			Name:          firstNonEmpty(c.agent.Config["device_name"], firstNonEmpty(c.agent.Name, "iPhone")),
+			CreatedAt:     now,
+			LastSeen:      now,
+			PushToken:     tok,
+			PushEnv:       env,
+			PushBundleID:  bundleID,
+			PushUpdatedAt: now,
+		})
+	}
+	s.saveVoiceDevices(list)
+	s.S.Log("info", "voice", "iOS push token updated", map[string]any{"agent": c.agent.ID, "registered": tok != "", "env": env})
+	writeJSON(w, 200, map[string]any{"ok": true, "push_ready": tok != "", "environment": env})
 }
 
 func findIOSXcodeProject() string {

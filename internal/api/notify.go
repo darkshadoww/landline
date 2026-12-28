@@ -2,16 +2,19 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/delty/landline/internal/osx"
+	"github.com/delty/landline/internal/push"
 	"github.com/delty/landline/internal/store"
 )
 
@@ -115,6 +118,7 @@ type notifyRequest struct {
 	ThreadID         string
 	CaseID           string
 	BypassQuietHours bool
+	PreferIOSPush    bool
 }
 
 func (s *Server) loadNotifyConfig() notifyConfig {
@@ -318,10 +322,40 @@ func breaksThroughQuietHours(priority string) bool {
 	return priority == "urgent" || priority == "max"
 }
 
+func (s *Server) pushClient() *push.Client {
+	var directCfg *push.DirectConfig
+	var stored struct {
+		KeyID    string `json:"key_id"`
+		TeamID   string `json:"team_id"`
+		BundleID string `json:"bundle_id"`
+	}
+	s.S.GetJSON("push.apns", &stored)
+	if stored.KeyID != "" && stored.TeamID != "" {
+		if p8, err := osx.GetSecret("apns:key_p8"); err == nil && strings.TrimSpace(p8) != "" {
+			directCfg = &push.DirectConfig{
+				KeyP8:    p8,
+				KeyID:    stored.KeyID,
+				TeamID:   stored.TeamID,
+				BundleID: stored.BundleID,
+			}
+		}
+	}
+	return push.NewClient(directCfg)
+}
+
+func extractGateIDFromDeepLink(link string) string {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || !strings.EqualFold(u.Scheme, "landline") || !strings.EqualFold(u.Host, "gate") {
+		return ""
+	}
+	return strings.TrimSpace(u.Query().Get("id"))
+}
+
 // deliverAlertNow sends a pre-normalized alert immediately over configured channels.
-func (s *Server) deliverAlertNow(title, message, priority, harness, clickURL string, cfg notifyConfig) (channels []string, errs []string) {
+func (s *Server) deliverAlertNow(title, message, priority, harness, clickURL string, cfg notifyConfig, preferIOSPush ...bool) (channels []string, errs []string) {
 	channels = []string{}
 	errs = []string{}
+	skipNtfyOnIOSPush := len(preferIOSPush) > 0 && preferIOSPush[0]
 
 	if cfg.MacOS {
 		// Pass title and message as argv to AppleScript so quotes/backslashes never inject code.
@@ -335,7 +369,50 @@ end run`
 		}
 	}
 
-	if cfg.NtfyURL != "" {
+	iosPushDelivered := false
+	if !testInstance() || strings.TrimSpace(os.Getenv("LANDLINE_PUSH_RELAY_URL")) != "" {
+		devices := s.loadVoiceDevices()
+		var pushTargets []pairedVoiceDevice
+		for _, d := range devices {
+			if strings.TrimSpace(d.PushToken) != "" {
+				pushTargets = append(pushTargets, d)
+			}
+		}
+		if len(pushTargets) > 0 {
+			pc := s.pushClient()
+			deepLink := ""
+			if strings.HasPrefix(strings.ToLower(clickURL), "landline://") {
+				deepLink = clickURL
+			}
+			gateID := extractGateIDFromDeepLink(deepLink)
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			for _, dev := range pushTargets {
+				_, err := pc.Send(ctx, push.Message{
+					Token:       dev.PushToken,
+					Environment: dev.PushEnv,
+					Title:       title,
+					Body:        message,
+					Priority:    priority,
+					DeepLink:    deepLink,
+					GateID:      gateID,
+				})
+				if err != nil {
+					if errors.Is(err, push.ErrInvalidToken) {
+						s.clearVoiceDevicePushToken(dev.AgentID)
+					}
+					errs = append(errs, "ios_push("+dev.AgentID+"): "+err.Error())
+				} else {
+					iosPushDelivered = true
+				}
+			}
+			if iosPushDelivered {
+				channels = append(channels, "ios_push")
+			}
+		}
+	}
+
+	if cfg.NtfyURL != "" && !(skipNtfyOnIOSPush && iosPushDelivered) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.NtfyURL, strings.NewReader(message))
@@ -445,7 +522,7 @@ func (s *Server) notifyUserReq(nr notifyRequest) (map[string]any, error) {
 		}
 	}
 
-	channels, errs := s.deliverAlertNow(title, message, priority, nr.Harness, clickURL, cfg)
+	channels, errs := s.deliverAlertNow(title, message, priority, nr.Harness, clickURL, cfg, nr.PreferIOSPush)
 	s.S.Log(map[bool]string{true: "info", false: "warn"}[len(channels) > 0], "notify", "user notified",
 		map[string]any{"agent": nr.AgentID, "channels": channels, "priority": priority, "has_link": clickURL != "", "errors": len(errs)})
 	if len(channels) == 0 && len(errs) > 0 {

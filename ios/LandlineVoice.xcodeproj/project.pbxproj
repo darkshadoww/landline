@@ -18,6 +18,7 @@
 		14D30527E9750CA71C88768F /* SourceBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03D1DB5A28D223AA743001F2 /* SourceBadge.swift */; };
 		1719F922CE683D535344CA18 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06B347329418581D7BFCFB1D /* KeychainStore.swift */; };
 		18F0B01C24C8E733496A687E /* DebugLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E0228E573701671FDA7FDD /* DebugLaunch.swift */; };
+		1AE76E501FD10697D1CC741B /* PushRegistrar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B28683F906E3E0DE7CFB3490 /* PushRegistrar.swift */; };
 		1CDA54D68F4642130B660179 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 775120E647CDE0A4D731D7DD /* Haptics.swift */; };
 		1D49666DAD71BF17143DC4D2 /* SwipeRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C8CB0C57D4AB80CEA7FEC17 /* SwipeRow.swift */; };
 		1E5ED96FA7B49812C28BD4DE /* ReceiptCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BB52A0BDCE87D7D783C1E3B /* ReceiptCard.swift */; };
@@ -241,6 +242,7 @@
 		ABCFBE4F654EFBBC95BC1A27 /* ActiveThreadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveThreadsView.swift; sourceTree = "<group>"; };
 		AD644AA0B1112D0F08052003 /* RecordingActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingActivityAttributes.swift; sourceTree = "<group>"; };
 		B0255CC7F6BF6F2FDC848606 /* FilterPill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterPill.swift; sourceTree = "<group>"; };
+		B28683F906E3E0DE7CFB3490 /* PushRegistrar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRegistrar.swift; sourceTree = "<group>"; };
 		B6C03683960F15940FB1A7CA /* LandlineVoiceApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LandlineVoiceApp.swift; sourceTree = "<group>"; };
 		BAC7BD03FF2E820D09F8E948 /* LLSpace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLSpace.swift; sourceTree = "<group>"; };
 		BB94CBE5AE0A2EFF97D028ED /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
@@ -389,6 +391,7 @@
 				17146998E0702588B1D9E0DF /* LandlineClient.swift */,
 				25D579CCAAE02694374D1F0A /* Models.swift */,
 				965B3F374A51E696532C3780 /* PendingDispatchStore.swift */,
+				B28683F906E3E0DE7CFB3490 /* PushRegistrar.swift */,
 				06580F31D069A18014D325C9 /* VoiceStream.swift */,
 			);
 			path = Services;
@@ -825,6 +828,7 @@
 				9C1BCEE23D1E712440F51152 /* PairingModel.swift in Sources */,
 				594E8DD4892DF5B9101AB462 /* PairingView.swift in Sources */,
 				DBB7EE8388A56BD25E355CA5 /* PendingDispatchStore.swift in Sources */,
+				1AE76E501FD10697D1CC741B /* PushRegistrar.swift in Sources */,
 				971D79D94E70FD4F94F24F60 /* QRScannerView.swift in Sources */,
 				1E5ED96FA7B49812C28BD4DE /* ReceiptCard.swift in Sources */,
 				FB62B0FAE4F736BBF6D61FF5 /* RecentList.swift in Sources */,

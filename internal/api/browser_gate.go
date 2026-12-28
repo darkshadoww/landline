@@ -430,11 +430,13 @@ func (s *Server) openBrowserGateSession(agentID string, req browsergate.CreateRe
 		// Security invariant: click_url is ONLY the opaque landline://gate?id=<id> deep link.
 		// Never include server hostnames, web URLs, or bearer tokens in alert payloads.
 		notifyOut, _ = s.notifyUserReq(notifyRequest{
-			AgentID:  agentID,
-			Title:    title,
-			Message:  msg,
-			Priority: "high",
-			ClickURL: deepLink,
+			AgentID:          agentID,
+			Title:            title,
+			Message:          msg,
+			Priority:         "high",
+			ClickURL:         deepLink,
+			BypassQuietHours: true,
+			PreferIOSPush:    true,
 		})
 	}
 	s.S.Log("info", "browser_gate", "session opened", map[string]any{

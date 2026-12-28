@@ -96,6 +96,7 @@ final class PairedSession {
             lamp = .connected
             upsert(fresh.recentDispatches)
             notifyNewGateSessions(fresh.browserGate?.activeSessions ?? [])
+            await PushRegistrar.shared.sync(with: client)
             await flushPending()
         } catch {
             handle(error)
