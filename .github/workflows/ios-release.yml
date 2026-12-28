@@ -102,7 +102,9 @@ jobs:
           APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID }}
           APPLE_ASC_KEY_P8_BASE64: ${{ secrets.APPLE_ASC_KEY_P8_BASE64 }}
           APPLE_IOS_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_IOS_DIST_CERT_P12_BASE64 }}
+          APPLE_IOS_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_IOS_DEV_CERT_P12_BASE64 }}
           APPLE_IOS_DIST_CERT_PASSWORD: ${{ secrets.APPLE_IOS_DIST_CERT_PASSWORD }}
+          APPLE_IOS_DEV_CERT_PASSWORD: ${{ secrets.APPLE_IOS_DEV_CERT_PASSWORD }}
         run: |
           set -euo pipefail
           BUILD_NUM=$((GITHUB_RUN_NUMBER + 10))
@@ -118,22 +120,34 @@ jobs:
           chmod 600 "$ASC_KEY_PATH"
           echo "ASC_KEY_PATH=$ASC_KEY_PATH" >> "$GITHUB_ENV"
 
-          # Optional: import an Apple Distribution certificate if provided; otherwise xcodebuild cloud-signs via ASC key.
-          if [[ -n "$APPLE_IOS_DIST_CERT_P12_BASE64" ]]; then
+          # Import persistent Apple Distribution (+ optional Apple Development) signing certificates so CI
+          # never mints or revokes ephemeral API certificates on every run.
+          if [[ -n "$APPLE_IOS_DIST_CERT_P12_BASE64" || -n "$APPLE_IOS_DEV_CERT_P12_BASE64" ]]; then
             KEYCHAIN_PATH="$RUNNER_TEMP/ios-dist.keychain-db"
             KEYCHAIN_PASS="$(openssl rand -hex 24)"
-            CERT_PATH="$RUNNER_TEMP/ios-dist.p12"
-            printf '%s' "$APPLE_IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
-            chmod 600 "$CERT_PATH"
             security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$CERT_PATH" -P "$APPLE_IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            if [[ -n "$APPLE_IOS_DIST_CERT_P12_BASE64" ]]; then
+              CERT_PATH="$RUNNER_TEMP/ios-dist.p12"
+              printf '%s' "$APPLE_IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+              chmod 600 "$CERT_PATH"
+              security import "$CERT_PATH" -P "$APPLE_IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+              rm -f "$CERT_PATH"
+            fi
+            if [[ -n "$APPLE_IOS_DEV_CERT_P12_BASE64" ]]; then
+              DEV_CERT_PATH="$RUNNER_TEMP/ios-dev.p12"
+              DEV_CERT_PASS="${APPLE_IOS_DEV_CERT_PASSWORD:-$APPLE_IOS_DIST_CERT_PASSWORD}"
+              printf '%s' "$APPLE_IOS_DEV_CERT_P12_BASE64" | base64 --decode > "$DEV_CERT_PATH"
+              chmod 600 "$DEV_CERT_PATH"
+              security import "$DEV_CERT_PATH" -P "$DEV_CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+              rm -f "$DEV_CERT_PATH"
+            fi
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
             security default-keychain -s "$KEYCHAIN_PATH"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
             echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-            rm -f "$CERT_PATH"
           fi
 
       - name: Generate Xcode project
@@ -318,6 +332,10 @@ jobs:
               }
           })
           print("Submit for Beta App Review ->", c2)
+          cd, rd = api("GET", f"/v1/builds/{build_id}/buildBetaDetail")
+          if cd == 200:
+              da = rd.get("data", {}).get("attributes", {})
+              print(f"TestFlight state: internal={da.get('internalBuildState')} external={da.get('externalBuildState')}")
           PY
 
       - name: Clean up signing artifacts
