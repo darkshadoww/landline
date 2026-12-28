@@ -313,11 +313,17 @@ final class PermissionsController: NSWindowController {
     private let step1Circle = NSTextField(labelWithString: "1")
     private let step2Circle = NSTextField(labelWithString: "2")
     private let step3Circle = NSTextField(labelWithString: "3")
+    private let step4Circle = NSTextField(labelWithString: "4")
+    private let step5Circle = NSTextField(labelWithString: "5")
     private let fdaBadge = NSTextField(labelWithString: "")
     private let contactsBadge = NSTextField(labelWithString: "")
     private let loginBadge = NSTextField(labelWithString: "")
+    private let screenRecBadge = NSTextField(labelWithString: "")
+    private let accessibilityBadge = NSTextField(labelWithString: "")
     private let allowContactsBtn = NSButton(title: "Allow Contacts", target: nil, action: nil)
     private let enableLoginBtn = NSButton(title: "Enable", target: nil, action: nil)
+    private let allowScreenRecBtn = NSButton(title: "Allow", target: nil, action: nil)
+    private let allowAccessibilityBtn = NSButton(title: "Allow", target: nil, action: nil)
     private var dragTile: AppDragView!
 
     init(daemon: DaemonClient, isTestEnv: Bool, onContinue: @escaping () -> Void) {
@@ -325,7 +331,7 @@ final class PermissionsController: NSWindowController {
         self.isTestEnv = isTestEnv
         self.onContinue = onContinue
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 584, height: 526),
+            contentRect: NSRect(x: 0, y: 0, width: 584, height: 674),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -375,24 +381,25 @@ final class PermissionsController: NSWindowController {
     }
 
     private func buildUI(in root: NSView) {
+        let dy: CGFloat = 148
         // Header with app icon, title, trust note, and progress pill
-        let icon = NSImageView(frame: NSRect(x: 24, y: 468, width: 34, height: 34))
+        let icon = NSImageView(frame: NSRect(x: 24, y: 468 + dy, width: 34, height: 34))
         icon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
         icon.imageScaling = .scaleProportionallyUpOrDown
         root.addSubview(icon)
 
         let title = NSTextField(labelWithString: "Set up Mac permissions")
         title.font = .systemFont(ofSize: 17.5, weight: .semibold)
-        title.frame = NSRect(x: 68, y: 482, width: 340, height: 22)
+        title.frame = NSRect(x: 68, y: 482 + dy, width: 340, height: 22)
         root.addSubview(title)
 
         let trust = NSTextField(labelWithString: "All texts, calls, contacts, and mail stay local on this Mac.")
         trust.font = .systemFont(ofSize: 12)
         trust.textColor = .secondaryLabelColor
-        trust.frame = NSRect(x: 68, y: 464, width: 360, height: 16)
+        trust.frame = NSRect(x: 68, y: 464 + dy, width: 360, height: 16)
         root.addSubview(trust)
 
-        progressPill.frame = NSRect(x: 432, y: 475, width: 128, height: 22)
+        progressPill.frame = NSRect(x: 432, y: 475 + dy, width: 128, height: 22)
         progressPill.alignment = .center
         progressPill.font = .systemFont(ofSize: 11.5, weight: .semibold)
         progressPill.wantsLayer = true
@@ -400,7 +407,7 @@ final class PermissionsController: NSWindowController {
         progressPill.layer?.borderWidth = 1
         root.addSubview(progressPill)
 
-        progressTrack.frame = NSRect(x: 24, y: 452, width: 536, height: 3)
+        progressTrack.frame = NSRect(x: 24, y: 452 + dy, width: 536, height: 3)
         progressTrack.wantsLayer = true
         progressTrack.layer?.cornerRadius = 1.5
         progressTrack.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
@@ -414,11 +421,11 @@ final class PermissionsController: NSWindowController {
 
         appPathWarn.font = .systemFont(ofSize: 11.5, weight: .medium)
         appPathWarn.textColor = .systemOrange
-        appPathWarn.frame = NSRect(x: 24, y: 430, width: 536, height: 18)
+        appPathWarn.frame = NSRect(x: 24, y: 430 + dy, width: 536, height: 18)
         root.addSubview(appPathWarn)
 
         // Step 1: Full Disk Access + tactile drag-and-drop card
-        let fdaCard = makeCard(frame: NSRect(x: 24, y: 240, width: 536, height: 184))
+        let fdaCard = makeCard(frame: NSRect(x: 24, y: 240 + dy, width: 536, height: 184))
         root.addSubview(fdaCard)
 
         makeStepCircle(step1Circle, frame: NSRect(x: 16, y: 144, width: 22, height: 22))
@@ -462,7 +469,7 @@ final class PermissionsController: NSWindowController {
         fdaCard.addSubview(dragTile)
 
         // Step 2: Contacts
-        let contactsCard = makeCard(frame: NSRect(x: 24, y: 158, width: 536, height: 70))
+        let contactsCard = makeCard(frame: NSRect(x: 24, y: 158 + dy, width: 536, height: 70))
         root.addSubview(contactsCard)
 
         makeStepCircle(step2Circle, frame: NSRect(x: 16, y: 24, width: 22, height: 22))
@@ -491,7 +498,7 @@ final class PermissionsController: NSWindowController {
         contactsCard.addSubview(allowContactsBtn)
 
         // Step 3: Start at Login
-        let loginCard = makeCard(frame: NSRect(x: 24, y: 76, width: 536, height: 70))
+        let loginCard = makeCard(frame: NSRect(x: 24, y: 76 + dy, width: 536, height: 70))
         root.addSubview(loginCard)
 
         makeStepCircle(step3Circle, frame: NSRect(x: 16, y: 24, width: 22, height: 22))
@@ -519,6 +526,52 @@ final class PermissionsController: NSWindowController {
         enableLoginBtn.frame = NSRect(x: 438, y: 21, width: 84, height: 28)
         loginCard.addSubview(enableLoginBtn)
 
+        // Step 4: Screen Recording
+        let screenRecCard = makeCard(frame: NSRect(x: 24, y: 150, width: 536, height: 64))
+        root.addSubview(screenRecCard)
+
+        makeStepCircle(step4Circle, frame: NSRect(x: 16, y: 21, width: 22, height: 22))
+        screenRecCard.addSubview(step4Circle)
+
+        let screenRecTitle = NSTextField(labelWithString: "Screen Recording")
+        screenRecTitle.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        screenRecTitle.frame = NSRect(x: 48, y: 23, width: 220, height: 18)
+        screenRecCard.addSubview(screenRecTitle)
+
+        screenRecBadge.alignment = .right
+        screenRecBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        screenRecBadge.frame = NSRect(x: 340, y: 23, width: 92, height: 16)
+        screenRecCard.addSubview(screenRecBadge)
+
+        allowScreenRecBtn.target = self
+        allowScreenRecBtn.action = #selector(requestScreenRecording)
+        allowScreenRecBtn.bezelStyle = .rounded
+        allowScreenRecBtn.frame = NSRect(x: 438, y: 18, width: 84, height: 28)
+        screenRecCard.addSubview(allowScreenRecBtn)
+
+        // Step 5: Accessibility
+        let accessibilityCard = makeCard(frame: NSRect(x: 24, y: 76, width: 536, height: 64))
+        root.addSubview(accessibilityCard)
+
+        makeStepCircle(step5Circle, frame: NSRect(x: 16, y: 21, width: 22, height: 22))
+        accessibilityCard.addSubview(step5Circle)
+
+        let accessibilityTitle = NSTextField(labelWithString: "Accessibility")
+        accessibilityTitle.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        accessibilityTitle.frame = NSRect(x: 48, y: 23, width: 220, height: 18)
+        accessibilityCard.addSubview(accessibilityTitle)
+
+        accessibilityBadge.alignment = .right
+        accessibilityBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        accessibilityBadge.frame = NSRect(x: 340, y: 23, width: 92, height: 16)
+        accessibilityCard.addSubview(accessibilityBadge)
+
+        allowAccessibilityBtn.target = self
+        allowAccessibilityBtn.action = #selector(requestAccessibility)
+        allowAccessibilityBtn.bezelStyle = .rounded
+        allowAccessibilityBtn.frame = NSRect(x: 438, y: 18, width: 84, height: 28)
+        accessibilityCard.addSubview(allowAccessibilityBtn)
+
         // Footer bar with divider, live check status, quiet Reset menu, and Continue
         let sep = NSBox(frame: NSRect(x: 0, y: 60, width: 584, height: 1))
         sep.boxType = .separator
@@ -539,6 +592,12 @@ final class PermissionsController: NSWindowController {
         let resetContactsItem = NSMenuItem(title: "Reset Contacts…", action: #selector(resetContacts), keyEquivalent: "")
         resetContactsItem.target = self
         resetPop.menu?.addItem(resetContactsItem)
+        let resetScreenRecItem = NSMenuItem(title: "Reset Screen Recording…", action: #selector(resetScreenRecording), keyEquivalent: "")
+        resetScreenRecItem.target = self
+        resetPop.menu?.addItem(resetScreenRecItem)
+        let resetAccessibilityItem = NSMenuItem(title: "Reset Accessibility…", action: #selector(resetAccessibility), keyEquivalent: "")
+        resetAccessibilityItem.target = self
+        resetPop.menu?.addItem(resetAccessibilityItem)
         root.addSubview(resetPop)
 
         let cont = NSButton(title: "Continue to Landline", target: self, action: #selector(continuePressed))
@@ -598,13 +657,15 @@ final class PermissionsController: NSWindowController {
         appPathWarn.stringValue = inApplications ? "" : "Move Landline.app to /Applications so macOS keeps permissions across updates."
     }
 
-    private func applyStatus(fda: Bool, contactsGranted: Bool, loginOn: Bool, inApplications: Bool) {
+    private func applyStatus(fda: Bool, contactsGranted: Bool, loginOn: Bool, screenRecGranted: Bool, accessibilityGranted: Bool, inApplications: Bool) {
         applyAppPathWarning(inApplications: inApplications)
         let cGranted = contactsGranted || CNContactStore.authorizationStatus(for: .contacts) == .authorized
 
         styleStepCircle(step1Circle, num: "1", ok: fda)
         styleStepCircle(step2Circle, num: "2", ok: cGranted)
         styleStepCircle(step3Circle, num: "3", ok: loginOn)
+        styleStepCircle(step4Circle, num: "4", ok: screenRecGranted)
+        styleStepCircle(step5Circle, num: "5", ok: accessibilityGranted)
 
         dragTile.isGranted = fda
         setBadge(fdaBadge, ok: fda, text: fda ? "Granted" : "Needs access")
@@ -632,15 +693,23 @@ final class PermissionsController: NSWindowController {
             enableLoginBtn.title = loginOn ? "On" : "Enable"
         }
 
-        let readyCount = (fda ? 1 : 0) + (cGranted ? 1 : 0) + (loginOn ? 1 : 0)
-        progressFill.frame = NSRect(x: 0, y: 0, width: (536.0 * Double(readyCount)) / 3.0, height: 3)
-        if readyCount == 3 {
-            progressPill.stringValue = "All 3 ready"
+        setBadge(screenRecBadge, ok: screenRecGranted, text: screenRecGranted ? "Granted" : "Needs access")
+        allowScreenRecBtn.title = screenRecGranted ? "Granted" : "Allow"
+        allowScreenRecBtn.isEnabled = !screenRecGranted
+
+        setBadge(accessibilityBadge, ok: accessibilityGranted, text: accessibilityGranted ? "Granted" : "Needs access")
+        allowAccessibilityBtn.title = accessibilityGranted ? "Granted" : "Allow"
+        allowAccessibilityBtn.isEnabled = !accessibilityGranted
+
+        let readyCount = (fda ? 1 : 0) + (cGranted ? 1 : 0) + (loginOn ? 1 : 0) + (screenRecGranted ? 1 : 0) + (accessibilityGranted ? 1 : 0)
+        progressFill.frame = NSRect(x: 0, y: 0, width: (536.0 * Double(readyCount)) / 5.0, height: 3)
+        if readyCount == 5 {
+            progressPill.stringValue = "All 5 ready"
             progressPill.textColor = .systemGreen
             progressPill.layer?.borderColor = NSColor.systemGreen.withAlphaComponent(0.45).cgColor
             progressPill.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.12).cgColor
         } else {
-            progressPill.stringValue = "\(readyCount) of 3 ready"
+            progressPill.stringValue = "\(readyCount) of 5 ready"
             progressPill.textColor = .systemOrange
             progressPill.layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.45).cgColor
             progressPill.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.10).cgColor
@@ -652,7 +721,9 @@ final class PermissionsController: NSWindowController {
         let fda = PermissionsController.hasFullDiskAccess()
         let contacts = CNContactStore.authorizationStatus(for: .contacts) == .authorized
         let hasLogin = FileManager.default.fileExists(atPath: PermissionsController.launchAgentPlistPath())
-        applyStatus(fda: fda, contactsGranted: contacts, loginOn: hasLogin, inApplications: inApps)
+        let screenRec = CGPreflightScreenCaptureAccess()
+        let accessibility = AXIsProcessTrusted()
+        applyStatus(fda: fda, contactsGranted: contacts, loginOn: hasLogin, screenRecGranted: screenRec, accessibilityGranted: accessibility, inApplications: inApps)
     }
 
     private func refresh() {
@@ -666,8 +737,10 @@ final class PermissionsController: NSWindowController {
                     let fda = ((json["full_disk_access"] as? [String: Any])?["granted"] as? Bool) ?? PermissionsController.hasFullDiskAccess()
                     let contacts = ((json["contacts"] as? [String: Any])?["granted"] as? Bool) ?? (CNContactStore.authorizationStatus(for: .contacts) == .authorized)
                     let loginOn = ((json["start_at_login"] as? [String: Any])?["on"] as? Bool) ?? FileManager.default.fileExists(atPath: PermissionsController.launchAgentPlistPath())
+                    let screenRec = ((json["screen_recording"] as? [String: Any])?["granted"] as? Bool) ?? CGPreflightScreenCaptureAccess()
+                    let accessibility = ((json["accessibility"] as? [String: Any])?["granted"] as? Bool) ?? AXIsProcessTrusted()
                     let inApps = ((json["app"] as? [String: Any])?["in_applications"] as? Bool) ?? Bundle.main.bundlePath.hasPrefix("/Applications/")
-                    self.applyStatus(fda: fda, contactsGranted: contacts, loginOn: loginOn, inApplications: inApps)
+                    self.applyStatus(fda: fda, contactsGranted: contacts, loginOn: loginOn, screenRecGranted: screenRec, accessibilityGranted: accessibility, inApplications: inApps)
                 } else {
                     // Fallback to local checks only while the daemon is still booting.
                     self.applyLocalFallbackStatus()
@@ -727,6 +800,14 @@ final class PermissionsController: NSWindowController {
 
     @objc private func resetContacts() {
         confirmAndReset(service: "contacts", tccService: "AddressBook", label: "Contacts", settingsAnchor: "Privacy_Contacts")
+    }
+
+    @objc private func resetScreenRecording() {
+        confirmAndReset(service: "screen_recording", tccService: "ScreenCapture", label: "Screen Recording", settingsAnchor: "Privacy_ScreenCapture")
+    }
+
+    @objc private func resetAccessibility() {
+        confirmAndReset(service: "accessibility", tccService: "Accessibility", label: "Accessibility", settingsAnchor: "Privacy_Accessibility")
     }
 
     private func confirmAndReset(service: String, tccService: String, label: String, settingsAnchor: String) {

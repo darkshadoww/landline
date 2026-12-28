@@ -1092,7 +1092,7 @@ async function loadMP(){
   finally{mpInFlight=false}
   return mp;
 }
-const mpOK=()=>!!(mp&&mp.full_disk_access.granted&&(mp.contacts||{}).granted);
+const mpOK=()=>!!(mp&&mp.full_disk_access.granted&&(mp.contacts||{}).granted&&(mp.screen_recording||{}).granted&&(mp.accessibility||{}).granted);
 function renderAppInfo(){
   const box=$("#appInfoBox"); if(!box) return;
   const app=(mp&&mp.app)||{};
@@ -2686,7 +2686,10 @@ function renderDash(){
   const missingPerms=[];
   if(mp&&!(mp.full_disk_access||{}).granted) missingPerms.push("Full Disk Access");
   if(mp&&!(mp.contacts||{}).granted) missingPerms.push("Contacts");
-  const permBanner=missingPerms.length?`<div class="notice warn" style="margin:0 0 10px;align-items:center;justify-content:space-between"><div><b>Mac permissions needed:</b> ${esc(missingPerms.join(" and "))}</div><button type="button" class="kill primary" data-go="perms">Open Permissions</button></div>`:"";
+  if(mp&&mp.screen_recording&&!mp.screen_recording.granted) missingPerms.push("Screen Recording");
+  if(mp&&mp.accessibility&&!mp.accessibility.granted) missingPerms.push("Accessibility");
+  const missingList=missingPerms.length>2?missingPerms.slice(0,-1).join(", ")+", and "+missingPerms[missingPerms.length-1]:missingPerms.join(" and ");
+  const permBanner=missingPerms.length?`<div class="notice warn" style="margin:0 0 10px;align-items:center;justify-content:space-between"><div><b>Mac permissions needed:</b> ${esc(missingList)}</div><button type="button" class="kill primary" data-go="perms">Open Permissions</button></div>`:"";
   $("#sources").innerHTML=permBanner+(st.sources.length?st.sources.map(s=>{
     const det=s.detail||s.state||"";
     const acct=s.account&&s.account!=="local"&&!det.includes(s.account)?` <span class="dim" style="margin-left:6px">${esc(s.account)}</span>`:"";
