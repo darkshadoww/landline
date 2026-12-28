@@ -170,7 +170,7 @@ struct HomeView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background && model.phase == .idle {
-                session.resetThreadTargetIfNeeded()
+                session.resetTargetToInbox()
             }
         }
         .onChange(of: appState.pendingListen) { _, _ in consumeEntryActions() }

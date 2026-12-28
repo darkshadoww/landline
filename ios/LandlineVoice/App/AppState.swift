@@ -38,16 +38,18 @@ final class AppState {
         }
     }
 
-    func perform(_ action: EntryAction) {
+    func perform(_ action: EntryAction, preserveTarget: Bool = false) {
         switch action {
         case .listen:
             // Not paired: show Pairing and drop the action.
-            guard session != nil else { return }
+            guard let session else { return }
+            if !preserveTarget { session.target = .inbox }
             path = NavigationPath()
             pendingType = false
             pendingListen = true
         case .type:
-            guard session != nil else { return }
+            guard let session else { return }
+            if !preserveTarget { session.target = .inbox }
             path = NavigationPath()
             pendingListen = false
             pendingType = true
@@ -73,7 +75,8 @@ final class AppState {
             path = NavigationPath()
             path.append(AppRoute.gate(id: id))
         case .share(let payload):
-            guard session != nil else { return }
+            guard let session else { return }
+            if !preserveTarget { session.target = .inbox }
             pendingListen = false
             pendingType = false
             pendingShare = payload

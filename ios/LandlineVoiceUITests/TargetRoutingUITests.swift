@@ -49,5 +49,18 @@ final class TargetRoutingUITests: XCTestCase {
 
         // After dispatch, Home pill must snap back to 'Landline inbox'.
         XCTAssertTrue(inboxPill.waitForExistence(timeout: 8), "Expected Home pill to auto-reset to 'Landline inbox' after one-shot thread dispatch")
+
+        // 4. Verify external Listen action defaults to 'Landline inbox' even if another target was picked.
+        app.terminate()
+        app.launchArguments = ["-LLEntry", "landline://listen"]
+        app.launch()
+        XCTAssertTrue(inboxPill.waitForExistence(timeout: 8), "Expected Listen entry action to default target to 'Landline inbox'")
+
+        // 5. Verify Share Sheet handoff defaults to 'Landline inbox'.
+        app.terminate()
+        app.launchArguments = ["-LLEntry", "landline://share?url=https%3A%2F%2Fexample.com"]
+        app.launch()
+        let shareInbox = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Landline inbox'")).firstMatch
+        XCTAssertTrue(shareInbox.waitForExistence(timeout: 8), "Expected Share Sheet composer to default target to 'Landline inbox'")
     }
 }

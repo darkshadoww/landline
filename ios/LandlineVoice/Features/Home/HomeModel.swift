@@ -176,7 +176,7 @@ final class HomeModel {
                 let dispatch = try await session.client.dispatch(text: trimmed, target: target, source: "ios-text")
                 session.upsert([dispatch])
                 session.lamp = .connected
-                session.resetThreadTargetIfNeeded()
+                session.resetTargetToInbox()
                 typedText = ""
                 isSendingTyped = false
                 finish(receipt: dispatch.id)
@@ -372,7 +372,7 @@ final class HomeModel {
                     session.pending.discardFile(id: record.id)
                     session.upsert([dispatch])
                     session.lamp = .connected
-                    session.resetThreadTargetIfNeeded()
+                    session.resetTargetToInbox()
                     finish(receipt: dispatch.id)
                     if dispatch.status == .failed { Haptics.shared.failed() } else { Haptics.shared.routed() }
                 case .empty:
@@ -393,7 +393,7 @@ final class HomeModel {
     private func sendRecording(_ id: String, durationMs: Int, target: TargetSelection) async {
         let preview = [finalText, partialText].filter { !$0.isEmpty }.joined(separator: " ")
         session.pending.add(id: id, durationMs: durationMs, target: target, previewText: preview)
-        session.resetThreadTargetIfNeeded()
+        session.resetTargetToInbox()
         finish(receipt: id)
         Haptics.shared.queued()
         switch await session.upload(id) {

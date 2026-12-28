@@ -100,7 +100,7 @@ struct ShareComposerView: View {
         .task {
             guard !didAutoStart else { return }
             didAutoStart = true
-            session.resetThreadTargetIfNeeded()
+            session.resetTargetToInbox()
             await startListening()
         }
         .onDisappear {
@@ -658,7 +658,7 @@ struct ShareComposerView: View {
                 )
                 session.upsert([dispatch])
                 session.lamp = .connected
-                session.resetThreadTargetIfNeeded()
+                session.resetTargetToInbox()
                 clearFallbackAudio()
                 isSending = false
                 sentTargetTitle = dispatch.target.displayTitle.isEmpty ? target.pillTitle : dispatch.target.displayTitle

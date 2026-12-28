@@ -169,7 +169,7 @@ struct ThreadDetailView: View {
                 Button {
                     session.target = selection
                     Haptics.shared.cancelZone()
-                    appState.perform(.listen)
+                    appState.perform(.listen, preserveTarget: true)
                 } label: {
                     Image(systemName: "mic.fill")
                         .font(.system(size: 16, weight: .semibold))

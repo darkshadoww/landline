@@ -27,19 +27,13 @@ final class PairedSession {
     private(set) var server: [Dispatch] = []
     /// Corrections learned from edits in this session, by dispatch id. They become the Learned chips.
     var learned: [String: [Correction]] = [:]
-    /// The pill selection. Defaults to Landline inbox; one-shot thread selections never persist across launches.
-    var target: TargetSelection {
-        didSet {
-            let persisted: TargetSelection = target.isOneShotTarget ? .inbox : target
-            if let data = try? JSONEncoder().encode(persisted) {
-                UserDefaults.standard.set(data, forKey: Self.targetKey)
-            }
-        }
-    }
+    /// The pill selection for the current prompt. Always defaults to Landline inbox unless manually changed
+    /// for the current flow; never persists a non-inbox selection across launches.
+    var target: TargetSelection = .inbox
 
-    /// Resets any one-shot thread or new-thread target back to Landline inbox.
-    func resetThreadTargetIfNeeded() {
-        if target.isOneShotTarget {
+    /// Resets any manual target selection back to the default Landline inbox.
+    func resetTargetToInbox() {
+        if target != .inbox {
             target = .inbox
         }
     }
@@ -61,16 +55,8 @@ final class PairedSession {
         self.pairing = pairing
         client = LandlineClient(baseURL: pairing.serverURL, token: pairing.token)
         pending = PendingDispatchStore()
-        if let data = UserDefaults.standard.data(forKey: Self.targetKey),
-           let saved = try? JSONDecoder().decode(TargetSelection.self, from: data),
-           !saved.isOneShotTarget {
-            target = saved
-        } else {
-            target = .inbox
-            if let data = try? JSONEncoder().encode(TargetSelection.inbox) {
-                UserDefaults.standard.set(data, forKey: Self.targetKey)
-            }
-        }
+        target = .inbox
+        UserDefaults.standard.removeObject(forKey: Self.targetKey)
     }
 
     /// The agent that hosts the Landline inbox, from the newest answer of the server.
