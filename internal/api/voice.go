@@ -119,8 +119,8 @@ func (s *Server) voiceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/voice/devices/", s.admin(s.voiceDeviceOne))
 }
 
-// voiceAuth accepts either the loopback admin token (Mac dashboard) OR a valid paired Bearer agent token
-// (from the iPhone app over Landline's public HTTPS endpoint or LAN/Tailnet).
+// voiceAuth accepts either the loopback admin token (Mac dashboard) OR a valid paired iPhone device token
+// (Kind == "ios-voice") over Landline's public HTTPS endpoint or LAN/Tailnet.
 func (s *Server) voiceAuth(h func(http.ResponseWriter, *http.Request, *caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c := s.who(r)
@@ -139,6 +139,10 @@ func (s *Server) voiceAuth(h func(http.ResponseWriter, *http.Request, *caller)) 
 			return
 		}
 		if c.agent != nil {
+			if c.agent.Kind != "ios-voice" {
+				fail(w, 403, "paired iPhone device token required", "pair your iPhone from Landline's iPhone tab instead of using an AI agent token")
+				return
+			}
 			s.touchVoiceDevice(c.agent.ID)
 		}
 		h(w, r, c)
@@ -184,12 +188,14 @@ func localLANIP() string {
 	return ""
 }
 
-func randomSixDigitCode() string {
-	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+var voiceRandReader io.Reader = rand.Reader
+
+func randomSixDigitCode() (string, error) {
+	n, err := rand.Int(voiceRandReader, big.NewInt(1000000))
 	if err != nil {
-		return "482913"
+		return "", fmt.Errorf("generate pairing code: %w", err)
 	}
-	return fmt.Sprintf("%06d", n.Int64())
+	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
 func (s *Server) loadVoiceDevices() []pairedVoiceDevice {
@@ -226,7 +232,11 @@ func (s *Server) voicePairStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "use POST", "")
 		return
 	}
-	code := randomSixDigitCode()
+	code, err := randomSixDigitCode()
+	if err != nil {
+		fail(w, 500, "failed to generate pairing code", "try generating a pairing code again")
+		return
+	}
 	expires := time.Now().Add(10 * time.Minute)
 	s.S.PutToken("voice_pair:"+code, store.OAuthToken{Kind: "voice_pair"}, 10*time.Minute)
 

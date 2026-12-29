@@ -834,7 +834,108 @@ func findRunningClaudeTTY(threadID string) (tty string, running bool) {
 	return "", false
 }
 
+var queryTTYForegroundPS = func(shortTTY string) (string, error) {
+	b, err := osx.Quick(2*time.Second, "", "/bin/ps", "-t", shortTTY, "-o", "stat=,args=")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func cleanShortTTY(targetTTY string) string {
+	short := strings.TrimPrefix(strings.TrimSpace(targetTTY), "/dev/")
+	if short == "" || short == "??" || short == "?" || short == "-" || strings.HasPrefix(short, "-") {
+		return ""
+	}
+	for _, r := range short {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return ""
+		}
+	}
+	return short
+}
+
+func isInteractiveShellCmd(cmd string) bool {
+	base := strings.ToLower(strings.TrimPrefix(filepath.Base(cmd), "-"))
+	switch base {
+	case "sh", "bash", "zsh", "fish", "csh", "tcsh", "ksh", "dash", "login":
+		return true
+	default:
+		return false
+	}
+}
+
+func isClaudeProcessArgs(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	base0 := strings.ToLower(strings.TrimPrefix(filepath.Base(args[0]), "-"))
+	if base0 == "claude" {
+		return true
+	}
+	if base0 == "node" || base0 == "bun" || base0 == "deno" {
+		for _, a := range args[1:] {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			low := strings.ToLower(a)
+			b := filepath.Base(low)
+			if b == "claude" || (b == "cli.js" && strings.Contains(low, "claude-code")) {
+				return true
+			}
+			// Only inspect the executed script argument, not later data args.
+			break
+		}
+	}
+	return false
+}
+
+// psOutputHasClaudeForeground parses `ps -t <tty> -o stat=,args=` output and returns true
+// only when claude is in the TTY's foreground process group (`+` in stat) and no bare shell
+// is in the foreground process group.
+func psOutputHasClaudeForeground(psOut string) bool {
+	hasClaude := false
+	for _, line := range strings.Split(psOut, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		stat := fields[0]
+		if !strings.Contains(stat, "+") {
+			continue
+		}
+		args := fields[1:]
+		if isInteractiveShellCmd(args[0]) {
+			return false
+		}
+		if isClaudeProcessArgs(args) {
+			hasClaude = true
+		}
+	}
+	return hasClaude
+}
+
+// isClaudeForegroundOnTTY re-verifies right before TTY text injection that claude is still
+// the foreground process group on targetTTY, preventing shell command injection if claude exited.
+func isClaudeForegroundOnTTY(targetTTY string) bool {
+	short := cleanShortTTY(targetTTY)
+	if short == "" {
+		return false
+	}
+	out, err := queryTTYForegroundPS(short)
+	if err != nil {
+		return false
+	}
+	return psOutputHasClaudeForeground(out)
+}
+
 func sendToTmuxTTY(ctx context.Context, targetTTY, message string) (string, bool) {
+	if !isClaudeForegroundOnTTY(targetTTY) {
+		return "", false
+	}
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
 		return "", false
@@ -866,6 +967,9 @@ func sendToTmuxTTY(ctx context.Context, targetTTY, message string) (string, bool
 }
 
 func sendToITerm2TTY(ctx context.Context, targetTTY, message string) (string, bool) {
+	if !isClaudeForegroundOnTTY(targetTTY) {
+		return "", false
+	}
 	oneLine := strings.Join(strings.Fields(message), " ")
 	script := `on run argv
 	set targetTTY to item 1 of argv
@@ -899,6 +1003,9 @@ end run`
 }
 
 func sendToTerminalAppTTY(ctx context.Context, targetTTY, message string) (string, bool) {
+	if !isClaudeForegroundOnTTY(targetTTY) {
+		return "", false
+	}
 	oneLine := strings.Join(strings.Fields(message), " ")
 	script := `on run argv
 	set targetTTY to item 1 of argv

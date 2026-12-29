@@ -45,6 +45,45 @@ func isLoopback(host string) bool {
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
+func normalizePort(host, scheme string) string {
+	_, p, err := net.SplitHostPort(host)
+	if err == nil && p != "" {
+		return p
+	}
+	switch strings.ToLower(scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+// allowedOrigin enforces same-origin for browser requests.
+// When an Origin header is present, it must match r.Host (host and port).
+// On local loopback requests, localhost:<port>, 127.0.0.1:<port>, and [::1]:<port>
+// are interchangeable ONLY when they share the exact same port as r.Host.
+func allowedOrigin(origin, reqHost string, remote bool) bool {
+	ou, err := url.Parse(origin)
+	if err != nil || ou == nil || ou.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(ou.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if strings.EqualFold(ou.Host, reqHost) {
+		return true
+	}
+	if !remote && isLoopback(ou.Host) && isLoopback(reqHost) {
+		op := normalizePort(ou.Host, scheme)
+		rp := normalizePort(reqHost, "http")
+		return op != "" && op == rp
+	}
+	return false
+}
+
 // validRedirectURI requires https, or http on loopback, with a non-empty host and no fragment.
 func validRedirectURI(raw string) bool {
 	pu, err := url.Parse(raw)
@@ -158,9 +197,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		if o := r.Header.Get("Origin"); o != "" {
-			ou, _ := url.Parse(o)
-			same := ou != nil && strings.EqualFold(ou.Host, r.Host)
-			if !same && !(ou != nil && isLoopback(ou.Host) && !rem) {
+			if !allowedOrigin(o, r.Host, rem) {
 				fail(w, 403, "cross-origin requests are not allowed", "")
 				return
 			}
