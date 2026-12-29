@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,6 +52,9 @@ type Candidate struct {
 	TurnCount       int      `json:"turn_count,omitempty"`
 	MatchSource     string   `json:"match_source,omitempty"` // title | transcript | recent
 	MatchedTerms    []string `json:"matched_terms,omitempty"`
+	MatchHits       int      `json:"match_hits,omitempty"`
+	MatchedIn       []string `json:"matched_in,omitempty"`
+	matchScore      int
 	updatedUnix     int64
 	lastMsgUnix     int64
 }
@@ -58,6 +62,8 @@ type Candidate struct {
 // SearchResult is returned by Search with candidate threads, detected harnesses, and any coverage warnings.
 type SearchResult struct {
 	Candidates       []Candidate   `json:"candidates"`
+	TotalMatches     int           `json:"total_matches,omitempty"`
+	Truncated        bool          `json:"truncated,omitempty"`
 	Harnesses        []HarnessInfo `json:"harnesses"`
 	CoverageWarnings []string      `json:"coverage_warnings,omitempty"`
 }
@@ -173,8 +179,9 @@ func DetectedHarnesses() []HarnessInfo {
 }
 
 type queryTerm struct {
-	raw string
-	re  *regexp.Regexp // non-nil for short terms (<= 4 chars) to enforce word boundaries
+	raw          string
+	wordBoundary bool // true for short terms (<= 4 chars) to enforce word boundaries
+	specific     bool // true for identifiers (>= 7 chars or with digits/@/._/-)
 }
 
 func splitTerms(query string) []queryTerm {
@@ -190,13 +197,11 @@ func splitTerms(query string) []queryTerm {
 			continue
 		}
 		seen[low] = true
-		qt := queryTerm{raw: low}
-		if len(low) <= 4 {
-			if re, err := regexp.Compile(`\b` + regexp.QuoteMeta(low) + `\b`); err == nil {
-				qt.re = re
-			}
-		}
-		out = append(out, qt)
+		out = append(out, queryTerm{
+			raw:          low,
+			wordBoundary: len(low) <= 4,
+			specific:     isSpecificTerm(low),
+		})
 	}
 	return out
 }
@@ -208,11 +213,7 @@ func matchTerms(hay string, terms []queryTerm) []string {
 	low := strings.ToLower(hay)
 	var m []string
 	for _, t := range terms {
-		if t.re != nil {
-			if t.re.MatchString(low) {
-				m = append(m, t.raw)
-			}
-		} else if strings.Contains(low, t.raw) {
+		if countTermHits(low, t.raw, t.wordBoundary, 1) > 0 {
 			m = append(m, t.raw)
 		}
 	}
@@ -315,6 +316,8 @@ func Search(opts SearchOpts) SearchResult {
 
 	all := []Candidate{}
 	var warns []string
+	var resMu sync.Mutex
+	var wg sync.WaitGroup
 	for _, h := range harnesses {
 		if want != "" && h.ID != want {
 			continue
@@ -322,29 +325,36 @@ func Search(opts SearchOpts) SearchResult {
 		if !h.CanRead {
 			continue
 		}
-		switch h.ID {
-		case "codex":
-			cs, w := searchCodex(terms, cutoff, opts.ExcludeIDs)
+		hid := h.ID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var cs []Candidate
+			var w []string
+			switch hid {
+			case "codex":
+				cs, w = searchCodex(terms, cutoff, opts.ExcludeIDs)
+			case "claude-code":
+				cs = searchClaude(terms, cutoff, opts.ExcludeIDs)
+			case "antigravity-app":
+				cs = searchAgyDir("antigravity-app", filepath.Join(homeDir(), ".gemini", "antigravity"), terms, cutoff, opts.ExcludeIDs)
+			case "antigravity-cli":
+				cs = searchAgyCLI(terms, cutoff, opts.ExcludeIDs)
+			}
+			resMu.Lock()
 			all = append(all, cs...)
 			warns = append(warns, w...)
-		case "claude-code":
-			all = append(all, searchClaude(terms, cutoff, opts.ExcludeIDs)...)
-		case "antigravity-app":
-			all = append(all, searchAgyDir("antigravity-app", filepath.Join(homeDir(), ".gemini", "antigravity"), terms, cutoff, opts.ExcludeIDs)...)
-		case "antigravity-cli":
-			all = append(all, searchAgyCLI(terms, cutoff, opts.ExcludeIDs)...)
-		}
+			resMu.Unlock()
+		}()
 	}
+	wg.Wait()
 
 	sort.Slice(all, func(i, j int) bool {
 		if len(all[i].MatchedTerms) != len(all[j].MatchedTerms) {
 			return len(all[i].MatchedTerms) > len(all[j].MatchedTerms)
 		}
-		// Title/workspace matches outrank transcript-only hits when term counts tie.
-		iTitle := all[i].MatchSource == "title"
-		jTitle := all[j].MatchSource == "title"
-		if iTitle != jTitle {
-			return iTitle
+		if all[i].matchScore != all[j].matchScore {
+			return all[i].matchScore > all[j].matchScore
 		}
 		ti := all[i].lastMsgUnix
 		if ti == 0 {
@@ -356,10 +366,21 @@ func Search(opts SearchOpts) SearchResult {
 		}
 		return ti > tj
 	})
+	totalMatches := 0
+	if len(terms) > 0 {
+		totalMatches = len(all)
+	}
+	truncated := len(all) > opts.Limit
 	if len(all) > opts.Limit {
 		all = all[:opts.Limit]
 	}
-	return SearchResult{Candidates: all, Harnesses: harnesses, CoverageWarnings: warns}
+	return SearchResult{
+		Candidates:       all,
+		TotalMatches:     totalMatches,
+		Truncated:        truncated,
+		Harnesses:        harnesses,
+		CoverageWarnings: warns,
+	}
 }
 
 // ---- Codex ----
@@ -465,75 +486,118 @@ func parseCodexRollout(path string, headBytes, tailBytes int64) ([]Turn, string)
 }
 
 func searchCodex(terms []queryTerm, cutoff time.Time, exclude map[string]bool) ([]Candidate, []string) {
-	dbPath := filepath.Join(homeDir(), ".codex", "state_5.sqlite")
+	home := homeDir()
+	dbPath := filepath.Join(home, ".codex", "state_5.sqlite")
 	db, err := osx.OpenRO(dbPath)
 	if err != nil {
 		return nil, nil
 	}
-	defer db.Close()
 	rows, err := db.Query(`SELECT id, COALESCE(NULLIF(name,''), title, ''), COALESCE(NULLIF(preview,''), first_user_message, ''), COALESCE(cwd,''), COALESCE(NULLIF(recency_at,0), updated_at, 0), COALESCE(rollout_path,'')
 		FROM threads WHERE archived=0 AND attached_thread_parent_id IS NULL
 		AND source IN ('cli', 'vscode', '{"custom":"atlas"}', '{"custom":"chatgpt"}')
 		AND COALESCE(NULLIF(recency_at,0), updated_at, 0)>=?
 		ORDER BY COALESCE(NULLIF(recency_at,0), updated_at, 0) DESC LIMIT 120`, cutoff.Unix())
 	if err != nil {
+		db.Close()
 		return nil, nil
 	}
-	defer rows.Close()
-	out := []Candidate{}
-	skippedRollouts := 0
+	type codexRow struct {
+		id, title, preview, cwd, rollout string
+		upd                                int64
+	}
+	var items []codexRow
 	for rows.Next() {
-		var id, title, preview, cwd, rollout string
-		var upd int64
-		if rows.Scan(&id, &title, &preview, &cwd, &upd, &rollout) != nil {
+		var r codexRow
+		if rows.Scan(&r.id, &r.title, &r.preview, &r.cwd, &r.upd, &r.rollout) != nil {
 			continue
 		}
-		if exclude[id] || isLandlineOwnTitle(title) {
+		if exclude[r.id] || isLandlineOwnTitle(r.title) {
 			continue
 		}
-		titleMatched := matchTerms(id+" "+title+" "+preview+" "+cwd, terms)
-		var turns []Turn
-		var warn string
-		if len(terms) > 0 || rollout != "" {
-			// Parse turn text for accurate content matching and true last-message recency.
-			if len(terms) > 0 || len(out) < 25 {
-				turns, warn = parseCodexRollout(rollout, 96<<10, 512<<10)
-				if warn != "" {
+		items = append(items, r)
+	}
+	rows.Close()
+	db.Close()
+
+	var mu sync.Mutex
+	out := make([]Candidate, 0, len(items))
+	skippedRollouts := 0
+
+	if len(terms) == 0 {
+		// Recent mode: keep SQLite recency order and parse tail summaries only for the newest 25.
+		for i, r := range items {
+			updStr := time.Unix(r.upd, 0).UTC().Format(time.RFC3339)
+			lastAt, lastUnix, snippet, turnCount := updStr, r.upd, "", 0
+			if r.rollout == "" || strings.HasSuffix(strings.ToLower(r.rollout), ".zst") || !exists(r.rollout) {
+				if r.rollout != "" {
 					skippedRollouts++
 				}
+			} else if i < 25 {
+				if la, lu, sn, tc, _, ok := getCachedTailSummary(home, r.rollout, "codex"); ok && la != "" {
+					lastAt, lastUnix, snippet, turnCount = la, lu, sn, tc
+				}
 			}
+			out = append(out, Candidate{
+				Harness:         "codex",
+				ID:              r.id,
+				Title:           store.Clip(strings.Join(strings.Fields(r.title), " "), 140),
+				Preview:         store.Clip(strings.Join(strings.Fields(r.preview), " "), 180),
+				Workspace:       r.cwd,
+				Status:          "active",
+				UpdatedAt:       updStr,
+				LastMessageAt:   lastAt,
+				LastTurnSnippet: snippet,
+				TurnCount:       turnCount,
+				MatchSource:     "recent",
+				updatedUnix:     r.upd,
+				lastMsgUnix:     lastUnix,
+			})
 		}
-		turnMatched := matchTurns(turns, terms)
-		matched := mergeTerms(titleMatched, turnMatched, terms)
-		if len(terms) > 0 && len(matched) == 0 {
-			continue
-		}
-		source := "recent"
-		if len(titleMatched) > 0 {
-			source = "title"
-		} else if len(turnMatched) > 0 {
-			source = "transcript"
-		}
-		lastAt, lastUnix, snippet := summarizeTurns(turns)
-		updStr := time.Unix(upd, 0).UTC().Format(time.RFC3339)
-		if lastAt == "" {
-			lastAt, lastUnix = updStr, upd
-		}
-		out = append(out, Candidate{
-			Harness:         "codex",
-			ID:              id,
-			Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
-			Preview:         store.Clip(strings.Join(strings.Fields(preview), " "), 180),
-			Workspace:       cwd,
-			Status:          "active",
-			UpdatedAt:       updStr,
-			LastMessageAt:   lastAt,
-			LastTurnSnippet: snippet,
-			TurnCount:       len(turns),
-			MatchSource:     source,
-			MatchedTerms:    matched,
-			updatedUnix:     upd,
-			lastMsgUnix:     lastUnix,
+	} else {
+		runWorkerPool(items, 4, func(r codexRow) {
+			var doc docSnapshot
+			var ok bool
+			compressedOrMissing := r.rollout == "" || strings.HasSuffix(strings.ToLower(r.rollout), ".zst") || !exists(r.rollout)
+			if !compressedOrMissing {
+				doc, ok = getOrUpdateDoc(home, r.rollout, "codex")
+			}
+			ev := evalTerms(r.id+" "+r.title+" "+r.preview+" "+r.cwd, doc, terms)
+			if compressedOrMissing && r.rollout != "" {
+				mu.Lock()
+				skippedRollouts++
+				mu.Unlock()
+			}
+			if len(ev.matchedTerms) == 0 {
+				return
+			}
+			updStr := time.Unix(r.upd, 0).UTC().Format(time.RFC3339)
+			lastAt, lastUnix, snippet, turnCount := updStr, r.upd, "", 0
+			if ok {
+				if la, lu, sn, tc, _, tok := getCachedTailSummary(home, r.rollout, "codex"); tok && la != "" {
+					lastAt, lastUnix, snippet, turnCount = la, lu, sn, tc
+				}
+			}
+			mu.Lock()
+			out = append(out, Candidate{
+				Harness:         "codex",
+				ID:              r.id,
+				Title:           store.Clip(strings.Join(strings.Fields(r.title), " "), 140),
+				Preview:         store.Clip(strings.Join(strings.Fields(r.preview), " "), 180),
+				Workspace:       r.cwd,
+				Status:          "active",
+				UpdatedAt:       updStr,
+				LastMessageAt:   lastAt,
+				LastTurnSnippet: snippet,
+				TurnCount:       turnCount,
+				MatchSource:     ev.matchSource,
+				MatchedTerms:    ev.matchedTerms,
+				MatchHits:       ev.matchHits,
+				MatchedIn:       ev.matchedIn,
+				matchScore:      ev.matchScore,
+				updatedUnix:     r.upd,
+				lastMsgUnix:     lastUnix,
+			})
+			mu.Unlock()
 		})
 	}
 	var warns []string
@@ -1035,55 +1099,131 @@ end run`
 }
 
 func searchClaude(terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
+	home := homeDir()
 	files := scanClaudeFiles(cutoff)
 	running := runningClaudeTTYs()
-	out := []Candidate{}
+	var filtered []claudeMeta
 	for _, fm := range files {
-		if exclude[fm.id] {
-			continue
+		if !exclude[fm.id] {
+			filtered = append(filtered, fm)
 		}
-		cwd, title, preview, turns := inspectClaudeSession(fm.path, 96<<10, 512<<10)
-		if isLandlineOwnTitle(title) || len(turns) == 0 {
-			continue
+	}
+	var mu sync.Mutex
+	out := make([]Candidate, 0, len(filtered))
+
+	if len(terms) == 0 {
+		// Parse only newest 25 files when listing recent threads without a query.
+		limit := len(filtered)
+		if limit > 25 {
+			limit = 25
 		}
-		titleMatched := matchTerms(fm.id+" "+title+" "+preview+" "+cwd, terms)
-		turnMatched := matchTurns(turns, terms)
-		matched := mergeTerms(titleMatched, turnMatched, terms)
-		if len(terms) > 0 && len(matched) == 0 {
-			continue
+		runWorkerPool(filtered[:limit], 4, func(fm claudeMeta) {
+			la, lu, sn, tc, meta, ok := getCachedTailSummary(home, fm.path, "claude")
+			if !ok || tc == 0 {
+				return
+			}
+			title, preview := meta.title, meta.preview
+			if title == "" {
+				title = meta.firstUser
+			}
+			if preview == "" {
+				preview = meta.firstUser
+			}
+			if isLandlineOwnTitle(title) {
+				return
+			}
+			updStr := fm.mtime.UTC().Format(time.RFC3339)
+			if la == "" {
+				la, lu = updStr, fm.mtime.Unix()
+			}
+			status := "idle"
+			if _, live := running[fm.id]; live {
+				status = "running"
+			}
+			mu.Lock()
+			out = append(out, Candidate{
+				Harness:         "claude-code",
+				ID:              fm.id,
+				Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
+				Preview:         store.Clip(strings.Join(strings.Fields(preview), " "), 180),
+				Workspace:       meta.cwd,
+				Status:          status,
+				UpdatedAt:       updStr,
+				LastMessageAt:   la,
+				LastTurnSnippet: sn,
+				TurnCount:       tc,
+				MatchSource:     "recent",
+				updatedUnix:     fm.mtime.Unix(),
+				lastMsgUnix:     lu,
+			})
+			mu.Unlock()
+		})
+		return out
+	}
+
+	runWorkerPool(filtered, 4, func(fm claudeMeta) {
+		doc, ok := getOrUpdateDoc(home, fm.path, "claude")
+		if !ok {
+			return
 		}
-		source := "recent"
-		if len(titleMatched) > 0 {
-			source = "title"
-		} else if len(turnMatched) > 0 {
-			source = "transcript"
+		title := doc.meta.title
+		if title == "" {
+			title = doc.meta.firstUser
 		}
-		lastAt, lastUnix, snippet := summarizeTurns(turns)
+		preview := doc.meta.preview
+		if preview == "" {
+			preview = doc.meta.firstUser
+		}
+		if isLandlineOwnTitle(title) || (doc.user == "" && doc.asst == "" && title == "") {
+			return
+		}
+		ev := evalTerms(fm.id+" "+title+" "+preview+" "+doc.meta.cwd, doc, terms)
+		if len(ev.matchedTerms) == 0 {
+			return
+		}
+		la, lu, sn, tc, meta, tok := getCachedTailSummary(home, fm.path, "claude")
+		if tok && tc == 0 && doc.user == "" && doc.asst == "" {
+			return
+		}
+		if meta.title != "" {
+			title = meta.title
+		}
+		if meta.preview != "" {
+			preview = meta.preview
+		}
+		if meta.cwd != "" {
+			doc.meta.cwd = meta.cwd
+		}
 		updStr := fm.mtime.UTC().Format(time.RFC3339)
-		if lastAt == "" {
-			lastAt, lastUnix = updStr, fm.mtime.Unix()
+		if la == "" {
+			la, lu = updStr, fm.mtime.Unix()
 		}
 		status := "idle"
-		if _, ok := running[fm.id]; ok {
+		if _, live := running[fm.id]; live {
 			status = "running"
 		}
+		mu.Lock()
 		out = append(out, Candidate{
 			Harness:         "claude-code",
 			ID:              fm.id,
-			Title:           store.Clip(title, 140),
-			Preview:         store.Clip(preview, 180),
-			Workspace:       cwd,
+			Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
+			Preview:         store.Clip(strings.Join(strings.Fields(preview), " "), 180),
+			Workspace:       doc.meta.cwd,
 			Status:          status,
 			UpdatedAt:       updStr,
-			LastMessageAt:   lastAt,
-			LastTurnSnippet: snippet,
-			TurnCount:       len(turns),
-			MatchSource:     source,
-			MatchedTerms:    matched,
+			LastMessageAt:   la,
+			LastTurnSnippet: sn,
+			TurnCount:       tc,
+			MatchSource:     ev.matchSource,
+			MatchedTerms:    ev.matchedTerms,
+			MatchHits:       ev.matchHits,
+			MatchedIn:       ev.matchedIn,
+			matchScore:      ev.matchScore,
 			updatedUnix:     fm.mtime.Unix(),
-			lastMsgUnix:     lastUnix,
+			lastMsgUnix:     lu,
 		})
-	}
+		mu.Unlock()
+	})
 	return out
 }
 
@@ -1275,19 +1415,23 @@ func parseAgyTranscriptAll(path string, headBytes, tailBytes int64) []Turn {
 }
 
 func searchAgyDir(harness, baseDir string, terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
+	home := homeDir()
 	dbPath := filepath.Join(baseDir, "conversation_summaries.db")
 	db, err := osx.OpenRO(dbPath)
 	if err != nil {
 		return nil
 	}
-	defer db.Close()
 	rows, err := db.Query(`SELECT conversation_id, COALESCE(title,''), COALESCE(preview,''), COALESCE(workspace_uris,''), COALESCE(status,''), COALESCE(last_modified_time,''), COALESCE(last_user_input_time,''), COALESCE(source,'')
 		FROM conversation_summaries WHERE COALESCE(killed,0)=0 AND COALESCE(parent_conversation_id,'')='' ORDER BY last_modified_time DESC LIMIT 150`)
 	if err != nil {
+		db.Close()
 		return nil
 	}
-	defer rows.Close()
-	out := []Candidate{}
+	type agyRow struct {
+		id, title, preview, ws, status, mod, lastInput string
+		t                                              time.Time
+	}
+	var items []agyRow
 	for rows.Next() {
 		var id, title, preview, ws, status, mod, lastInput, rowSource string
 		if rows.Scan(&id, &title, &preview, &ws, &status, &mod, &lastInput, &rowSource) != nil {
@@ -1303,60 +1447,112 @@ func searchAgyDir(harness, baseDir string, terms []queryTerm, cutoff time.Time, 
 		if !t.IsZero() && t.Before(cutoff) {
 			continue
 		}
-		tp := filepath.Join(baseDir, "brain", id, ".system_generated", "logs", "transcript.jsonl")
-		var turns []Turn
-		if exists(tp) {
-			turns = parseAgyTranscriptAll(tp, 96<<10, 512<<10)
+		items = append(items, agyRow{id: id, title: title, preview: preview, ws: ws, status: status, mod: mod, lastInput: lastInput, t: t})
+	}
+	rows.Close()
+	db.Close()
+
+	var mu sync.Mutex
+	out := make([]Candidate, 0, len(items))
+
+	if len(terms) == 0 {
+		// Recent mode: load tail summaries only for the top 30 threads; for CLI merge we load up to 30 or fall back to DB times.
+		limit := len(items)
+		if harness != "antigravity-cli" && limit > 30 {
+			limit = 30
 		}
-		if title == "" && len(turns) > 0 {
-			title = store.Clip(strings.Join(strings.Fields(turns[0].Text), " "), 120)
+		runWorkerPool(items[:limit], 4, func(r agyRow) {
+			tp := filepath.Join(baseDir, "brain", r.id, ".system_generated", "logs", "transcript.jsonl")
+			lastAt, lastUnix, snippet, turnCount, _, _ := getCachedTailSummary(home, tp, "agy")
+			title := r.title
+			if title == "" {
+				if doc, ok := getOrUpdateDoc(home, tp, "agy"); ok && doc.meta.firstUser != "" {
+					title = doc.meta.firstUser
+				}
+			}
+			if isLandlineOwnTitle(title) {
+				return
+			}
+			updStr := r.t.Format(time.RFC3339)
+			if lastAt == "" {
+				if lt := parseSQLiteTime(r.lastInput); !lt.IsZero() {
+					lastAt, lastUnix = lt.Format(time.RFC3339), lt.Unix()
+				} else {
+					lastAt, lastUnix = updStr, r.t.Unix()
+				}
+			}
+			mu.Lock()
+			out = append(out, Candidate{
+				Harness:         harness,
+				ID:              r.id,
+				Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
+				Preview:         store.Clip(strings.Join(strings.Fields(r.preview), " "), 180),
+				Workspace:       r.ws,
+				Status:          strings.ToLower(strings.TrimPrefix(r.status, "CASCADE_RUN_STATUS_")),
+				UpdatedAt:       updStr,
+				LastMessageAt:   lastAt,
+				LastTurnSnippet: snippet,
+				TurnCount:       turnCount,
+				MatchSource:     "recent",
+				updatedUnix:     r.t.Unix(),
+				lastMsgUnix:     lastUnix,
+			})
+			mu.Unlock()
+		})
+		return out
+	}
+
+	runWorkerPool(items, 4, func(r agyRow) {
+		tp := filepath.Join(baseDir, "brain", r.id, ".system_generated", "logs", "transcript.jsonl")
+		doc, ok := getOrUpdateDoc(home, tp, "agy")
+		title := r.title
+		if title == "" && ok && doc.meta.firstUser != "" {
+			title = doc.meta.firstUser
 		}
 		if isLandlineOwnTitle(title) {
-			continue
+			return
 		}
-		titleMatched := matchTerms(id+" "+title+" "+preview+" "+ws, terms)
-		turnMatched := matchTurns(turns, terms)
-		matched := mergeTerms(titleMatched, turnMatched, terms)
-		if len(terms) > 0 && len(matched) == 0 {
-			continue
+		ev := evalTerms(r.id+" "+title+" "+r.preview+" "+r.ws, doc, terms)
+		if len(ev.matchedTerms) == 0 {
+			return
 		}
-		source := "recent"
-		if len(titleMatched) > 0 {
-			source = "title"
-		} else if len(turnMatched) > 0 {
-			source = "transcript"
-		}
-		lastAt, lastUnix, snippet := summarizeTurns(turns)
-		updStr := t.Format(time.RFC3339)
+		lastAt, lastUnix, snippet, turnCount, _, _ := getCachedTailSummary(home, tp, "agy")
+		updStr := r.t.Format(time.RFC3339)
 		if lastAt == "" {
-			if lt := parseSQLiteTime(lastInput); !lt.IsZero() {
+			if lt := parseSQLiteTime(r.lastInput); !lt.IsZero() {
 				lastAt, lastUnix = lt.Format(time.RFC3339), lt.Unix()
 			} else {
-				lastAt, lastUnix = updStr, t.Unix()
+				lastAt, lastUnix = updStr, r.t.Unix()
 			}
 		}
+		mu.Lock()
 		out = append(out, Candidate{
 			Harness:         harness,
-			ID:              id,
+			ID:              r.id,
 			Title:           store.Clip(strings.Join(strings.Fields(title), " "), 140),
-			Preview:         store.Clip(strings.Join(strings.Fields(preview), " "), 180),
-			Workspace:       ws,
-			Status:          strings.ToLower(strings.TrimPrefix(status, "CASCADE_RUN_STATUS_")),
+			Preview:         store.Clip(strings.Join(strings.Fields(r.preview), " "), 180),
+			Workspace:       r.ws,
+			Status:          strings.ToLower(strings.TrimPrefix(r.status, "CASCADE_RUN_STATUS_")),
 			UpdatedAt:       updStr,
 			LastMessageAt:   lastAt,
 			LastTurnSnippet: snippet,
-			TurnCount:       len(turns),
-			MatchSource:     source,
-			MatchedTerms:    matched,
-			updatedUnix:     t.Unix(),
+			TurnCount:       turnCount,
+			MatchSource:     ev.matchSource,
+			MatchedTerms:    ev.matchedTerms,
+			MatchHits:       ev.matchHits,
+			MatchedIn:       ev.matchedIn,
+			matchScore:      ev.matchScore,
+			updatedUnix:     r.t.Unix(),
 			lastMsgUnix:     lastUnix,
 		})
-	}
+		mu.Unlock()
+	})
 	return out
 }
 
 func searchAgyCLI(terms []queryTerm, cutoff time.Time, exclude map[string]bool) []Candidate {
-	baseDir := filepath.Join(homeDir(), ".gemini", "antigravity-cli")
+	home := homeDir()
+	baseDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	byID := map[string]Candidate{}
 	for _, c := range searchAgyDir("antigravity-cli", baseDir, nil, cutoff, exclude) {
 		byID[c.ID] = c
@@ -1407,38 +1603,37 @@ func searchAgyCLI(terms []queryTerm, cutoff time.Time, exclude map[string]bool) 
 			continue
 		}
 		tp := filepath.Join(baseDir, "brain", c.ID, ".system_generated", "logs", "transcript.jsonl")
-		var turns []Turn
-		if exists(tp) {
-			turns = parseAgyTranscriptAll(tp, 96<<10, 512<<10)
+		if len(terms) > 0 {
+			doc, _ := getOrUpdateDoc(home, tp, "agy")
+			if c.Title == "" && doc.meta.firstUser != "" {
+				c.Title = doc.meta.firstUser
+			}
+			if isLandlineOwnTitle(c.Title) {
+				continue
+			}
+			ev := evalTerms(c.ID+" "+c.Title+" "+c.Preview+" "+c.Workspace, doc, terms)
+			if len(ev.matchedTerms) == 0 {
+				continue
+			}
+			c.MatchedTerms = ev.matchedTerms
+			c.MatchHits = ev.matchHits
+			c.MatchedIn = ev.matchedIn
+			c.matchScore = ev.matchScore
+			c.MatchSource = ev.matchSource
+		} else {
+			c.MatchSource = "recent"
 		}
-		if c.Title == "" && len(turns) > 0 {
-			c.Title = store.Clip(strings.Join(strings.Fields(turns[0].Text), " "), 120)
-		}
-		if lastAt, lastUnix, snippet := summarizeTurns(turns); lastAt != "" {
-			c.LastMessageAt = lastAt
-			c.lastMsgUnix = lastUnix
-			c.LastTurnSnippet = snippet
-			c.TurnCount = len(turns)
+		if c.LastTurnSnippet == "" && exists(tp) {
+			if la, lu, sn, tc, _, ok := getCachedTailSummary(home, tp, "agy"); ok && la != "" {
+				c.LastMessageAt = la
+				c.lastMsgUnix = lu
+				c.LastTurnSnippet = sn
+				c.TurnCount = tc
+			}
 		}
 		if c.LastMessageAt == "" {
 			c.LastMessageAt = c.UpdatedAt
 			c.lastMsgUnix = c.updatedUnix
-		}
-		if len(terms) > 0 {
-			titleMatched := matchTerms(c.ID+" "+c.Title+" "+c.Preview+" "+c.Workspace, terms)
-			turnMatched := matchTurns(turns, terms)
-			matched := mergeTerms(titleMatched, turnMatched, terms)
-			if len(matched) == 0 {
-				continue
-			}
-			c.MatchedTerms = matched
-			if len(titleMatched) > 0 {
-				c.MatchSource = "title"
-			} else {
-				c.MatchSource = "transcript"
-			}
-		} else {
-			c.MatchSource = "recent"
 		}
 		out = append(out, c)
 	}

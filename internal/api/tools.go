@@ -1027,8 +1027,8 @@ func (s *Server) baseTools() []toolBase {
 					CaseID:   asStr(args["case_id"]),
 				})
 			}},
-		{"threads_search", "Search recent active coding/task threads across locally installed harnesses on this Mac (Codex, Claude Code, Antigravity App, Antigravity CLI). Returns title, match_source (title vs transcript), last_message_at, last_turn_snippet, and turn_count. Always call thread_read on candidates to verify real ownership before routing.",
-			obj(map[string]any{"query": str("Distinctive terms to find (sender name, domain, company, project, or subject); omit to list recent threads"), "days": num("Lookback window in days, default 14 (max 90)"), "harness": str("Optional filter: codex, claude-code, antigravity-app, or antigravity-cli"), "limit": num("Maximum candidates, default 20 (max 50)")}), true, "events:read",
+		{"threads_search", "Search recent active coding/task threads across locally installed harnesses on this Mac (Codex, Claude Code, Antigravity App, Antigravity CLI). Searches full transcripts (including scheduled/system prompts and tool calls) plus titles and workspaces. Pass 2-5 distinctive identifiers together in query (sender domain, thread ID, ticket/case ID, project keywords); omit query to list recent threads. Returns match_source, matched_terms, match_hits, matched_in (title/user/system/assistant/tool), total_matches, and truncated. If empty, retry with query=\"\"; if truncated or many candidates tie, narrow query with rarer IDs and call thread_read on top tied candidates to verify true ownership before routing.",
+			obj(map[string]any{"query": str("Multiple distinctive terms together (sender domain, thread ID, ticket/case ID, or project keywords); omit to list recent threads"), "days": num("Lookback window in days, default 14 (max 90)"), "harness": str("Optional filter: codex, claude-code, antigravity-app, or antigravity-cli"), "limit": num("Maximum candidates, default 20 (max 50)")}), true, "events:read",
 			func(a *store.Agent, args map[string]any) (any, error) {
 				exclude := map[string]bool{}
 				for _, ag := range s.S.Agents() {
