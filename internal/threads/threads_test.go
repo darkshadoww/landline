@@ -218,6 +218,52 @@ func TestSearchFullTranscriptSystemToolAndTieBreak(t *testing.T) {
 	}
 }
 
+func TestCodexReasoningSubstringAndCacheBounds(t *testing.T) {
+	doc := &cachedDoc{}
+	// Actual reasoning payload must be skipped.
+	indexTranscriptLine([]byte(`{"type":"response_item","payload":{"type":"reasoning","content":[{"text":"secret_reasoning_blob_123"}]}}`), "codex", doc)
+	// User message mentioning "reasoning" in text must NOT be dropped.
+	indexTranscriptLine([]byte(`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"Check \"reasoning\" effort for ticket codexword77"}]}}`), "codex", doc)
+	doc.finalizeStrings()
+	if strings.Contains(doc.user+doc.asst, "secret_reasoning_blob_123") {
+		t.Fatal("reasoning payload should not be indexed")
+	}
+	if !strings.Contains(doc.user, "codexword77") {
+		t.Fatalf("user message containing reasoning text was dropped: %q", doc.user)
+	}
+
+	// compactField must preserve head and tail tokens cleanly within maxBytes.
+	big := "headtoken111\n" + strings.Repeat("filler line content here\n", 100) + "tailtoken999\n"
+	compacted := compactField(big, 400)
+	if len(compacted) > 400 {
+		t.Fatalf("compacted exceeded maxBytes: %d", len(compacted))
+	}
+	if !strings.Contains(compacted, "headtoken111") || !strings.Contains(compacted, "tailtoken999") {
+		t.Fatalf("compactField lost head or tail token: %q", compacted)
+	}
+
+	// evictCacheLocked must enforce byte cap without evicting the newest entry.
+	indexMu.Lock()
+	origCache := indexCache
+	origTotal := indexTotalBytes
+	indexCache = map[string]*cachedDoc{
+		"old": {key: "old", lastAccess: 1, cachedBytes: 600},
+		"mid": {key: "mid", lastAccess: 2, cachedBytes: 600},
+		"new": {key: "new", lastAccess: 3, cachedBytes: 600},
+	}
+	indexTotalBytes = 1800
+	evictCacheLocked(1000)
+	remaining := len(indexCache)
+	_, hasNew := indexCache["new"]
+	totalAfter := indexTotalBytes
+	indexCache = origCache
+	indexTotalBytes = origTotal
+	indexMu.Unlock()
+	if remaining != 1 || !hasNew || totalAfter != 600 {
+		t.Fatalf("expected only newest doc (600 bytes) after byte eviction, got remaining=%d hasNew=%v total=%d", remaining, hasNew, totalAfter)
+	}
+}
+
 func BenchmarkSearchSynthetic(b *testing.B) {
 	home := b.TempDir()
 	b.Setenv("LANDLINE_AGENT_HOME", home)

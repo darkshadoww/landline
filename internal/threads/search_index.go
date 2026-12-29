@@ -17,6 +17,10 @@ import (
 
 const (
 	maxIndexFiles       = 512
+	maxIndexTotalBytes  = 128 << 20
+	maxFieldBytes       = 2 << 20
+	maxToolFieldBytes   = 1 << 20
+	fieldHeadKeepBytes  = 256 << 10
 	coldCapBytes        = 64 << 20
 	coldHeadBytes       = 512 << 10
 	coldTailBytes       = 32 << 20
@@ -48,6 +52,7 @@ type cachedDoc struct {
 	size         int64
 	mtimeNano    int64
 	lastAccess   int64
+	cachedBytes  int64
 	seenLines    map[uint64]struct{}
 	userB        strings.Builder
 	sysB         strings.Builder
@@ -74,9 +79,10 @@ type docSnapshot struct {
 }
 
 var (
-	indexMu    sync.Mutex
-	indexCache = map[string]*cachedDoc{}
-	indexTick  int64
+	indexMu         sync.Mutex
+	indexCache      = map[string]*cachedDoc{}
+	indexTick       int64
+	indexTotalBytes int64
 )
 
 func isWordRune(r rune) bool {
@@ -140,14 +146,62 @@ func lineHash64(s string) uint64 {
 	return h.Sum64()
 }
 
+func trimUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func compactField(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	headKeep := fieldHeadKeepBytes
+	if headKeep > maxBytes/4 {
+		headKeep = maxBytes / 4
+	}
+	head := trimUTF8(s, headKeep)
+	if nl := strings.LastIndexByte(head, '\n'); nl > 0 {
+		head = head[:nl]
+	}
+	tailBudget := maxBytes - len(head) - 1
+	if tailBudget <= 0 {
+		return head
+	}
+	start := len(s) - tailBudget
+	if start < 0 {
+		start = 0
+	}
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	tail := s[start:]
+	if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
+		tail = tail[nl+1:]
+	}
+	return head + "\n" + tail
+}
+
+func discardLine(r *bufio.Reader) {
+	for {
+		_, err := r.ReadSlice('\n')
+		if err != bufio.ErrBufferFull {
+			return
+		}
+	}
+}
+
 func (d *cachedDoc) appendText(b *strings.Builder, raw string, maxLen int) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return
 	}
-	if len(raw) > maxLen {
-		raw = raw[:maxLen]
-	}
+	raw = trimUTF8(raw, maxLen)
 	low := strings.ToLower(raw)
 	if d.seenLines == nil {
 		d.seenLines = map[uint64]struct{}{}
@@ -188,10 +242,15 @@ func (d *cachedDoc) reset() {
 }
 
 func (d *cachedDoc) finalizeStrings() {
-	d.user = d.userB.String()
-	d.sys = d.sysB.String()
-	d.asst = d.asstB.String()
-	d.tool = d.toolB.String()
+	d.user = compactField(d.userB.String(), maxFieldBytes)
+	d.sys = compactField(d.sysB.String(), maxFieldBytes)
+	d.asst = compactField(d.asstB.String(), maxFieldBytes)
+	d.tool = compactField(d.toolB.String(), maxToolFieldBytes)
+	d.userB.Reset()
+	d.sysB.Reset()
+	d.asstB.Reset()
+	d.toolB.Reset()
+	d.cachedBytes = int64(len(d.user) + len(d.sys) + len(d.asst) + len(d.tool) + len(d.seenLines)*24)
 }
 
 func scanReaderLines(r *bufio.Reader, fn func(line []byte)) {
@@ -251,14 +310,15 @@ func indexTranscriptLine(line []byte, kind string, doc *cachedDoc) {
 				txt = rec.Content
 			}
 			doc.appendText(&doc.asstB, txt, maxChunkChars)
-			if len(rec.ToolCalls) > 0 && len(rec.ToolCalls) <= maxChunkChars {
+			if len(rec.ToolCalls) > 0 {
 				doc.appendText(&doc.toolB, string(rec.ToolCalls), maxToolChunkChars)
 			}
 		}
 
 	case "codex":
 		if (!bytes.Contains(line, []byte(`"response_item"`)) && !bytes.Contains(line, []byte(`"event_msg"`))) ||
-			bytes.Contains(line, []byte(`"reasoning"`)) {
+			bytes.Contains(line, []byte(`"type":"reasoning"`)) ||
+			bytes.Contains(line, []byte(`"type": "reasoning"`)) {
 			return
 		}
 		var rec struct {
@@ -281,6 +341,8 @@ func indexTranscriptLine(line []byte, kind string, doc *cachedDoc) {
 		switch rec.Type {
 		case "response_item":
 			switch rec.Payload.Type {
+			case "reasoning":
+				return
 			case "function_call", "custom_tool_call":
 				doc.appendText(&doc.toolB, rec.Payload.Name+" "+rec.Payload.Arguments+" "+rec.Payload.Input, maxToolChunkChars)
 			default:
@@ -374,19 +436,26 @@ func indexTranscriptLine(line []byte, kind string, doc *cachedDoc) {
 	}
 }
 
-func evictCacheLocked() {
-	if len(indexCache) <= maxIndexFiles {
-		return
+func evictCacheLocked(maxBytes int64) {
+	if maxBytes <= 0 {
+		maxBytes = maxIndexTotalBytes
 	}
-	var oldestKey string
-	var oldestTick int64
-	for k, v := range indexCache {
-		if oldestKey == "" || v.lastAccess < oldestTick {
-			oldestKey = k
-			oldestTick = v.lastAccess
+	for len(indexCache) > maxIndexFiles || (len(indexCache) > 1 && indexTotalBytes > maxBytes) {
+		var oldestKey string
+		var oldestTick int64
+		for k, v := range indexCache {
+			if oldestKey == "" || v.lastAccess < oldestTick {
+				oldestKey = k
+				oldestTick = v.lastAccess
+			}
 		}
-	}
-	if oldestKey != "" {
+		if oldestKey == "" {
+			return
+		}
+		indexTotalBytes -= indexCache[oldestKey].cachedBytes
+		if indexTotalBytes < 0 {
+			indexTotalBytes = 0
+		}
 		delete(indexCache, oldestKey)
 	}
 }
@@ -455,7 +524,7 @@ func getOrUpdateDoc(home, path, kind string) (docSnapshot, bool) {
 		}
 		if _, err := f.Seek(curSize-coldTailBytes, io.SeekStart); err == nil {
 			r := bufio.NewReaderSize(f, 256<<10)
-			_, _ = r.ReadSlice('\n')
+			discardLine(r)
 			scanReaderLines(r, func(line []byte) {
 				indexTranscriptLine(line, kind, work)
 			})
@@ -481,8 +550,12 @@ func getOrUpdateDoc(home, path, kind string) (docSnapshot, bool) {
 	work.lastAccess = indexTick
 	// Keep latest if two goroutines raced cleanly; same size wins.
 	if cur, exists := indexCache[key]; !exists || work.size >= cur.size {
+		if exists {
+			indexTotalBytes -= cur.cachedBytes
+		}
 		indexCache[key] = work
-		evictCacheLocked()
+		indexTotalBytes += work.cachedBytes
+		evictCacheLocked(maxIndexTotalBytes)
 	}
 	snap := docSnapshot{user: work.user, sys: work.sys, asst: work.asst, tool: work.tool, meta: work.meta}
 	indexMu.Unlock()

@@ -562,7 +562,7 @@ func searchCodex(terms []queryTerm, cutoff time.Time, exclude map[string]bool) (
 				doc, ok = getOrUpdateDoc(home, r.rollout, "codex")
 			}
 			ev := evalTerms(r.id+" "+r.title+" "+r.preview+" "+r.cwd, doc, terms)
-			if compressedOrMissing {
+			if compressedOrMissing && r.rollout != "" {
 				mu.Lock()
 				skippedRollouts++
 				mu.Unlock()
@@ -1119,7 +1119,7 @@ func searchClaude(terms []queryTerm, cutoff time.Time, exclude map[string]bool) 
 		}
 		runWorkerPool(filtered[:limit], 4, func(fm claudeMeta) {
 			la, lu, sn, tc, meta, ok := getCachedTailSummary(home, fm.path, "claude")
-			if !ok || tc == 0 || isLandlineOwnTitle(meta.title) {
+			if !ok || tc == 0 {
 				return
 			}
 			title, preview := meta.title, meta.preview
@@ -1128,6 +1128,9 @@ func searchClaude(terms []queryTerm, cutoff time.Time, exclude map[string]bool) 
 			}
 			if preview == "" {
 				preview = meta.firstUser
+			}
+			if isLandlineOwnTitle(title) {
+				return
 			}
 			updStr := fm.mtime.UTC().Format(time.RFC3339)
 			if la == "" {
@@ -1604,6 +1607,9 @@ func searchAgyCLI(terms []queryTerm, cutoff time.Time, exclude map[string]bool) 
 			doc, _ := getOrUpdateDoc(home, tp, "agy")
 			if c.Title == "" && doc.meta.firstUser != "" {
 				c.Title = doc.meta.firstUser
+			}
+			if isLandlineOwnTitle(c.Title) {
+				continue
 			}
 			ev := evalTerms(c.ID+" "+c.Title+" "+c.Preview+" "+c.Workspace, doc, terms)
 			if len(ev.matchedTerms) == 0 {
