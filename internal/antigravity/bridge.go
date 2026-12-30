@@ -31,7 +31,116 @@ const (
 	DefaultLandlineBridgePort = 9231
 )
 
-var reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var (
+	reUUID    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	reAnyUUID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+)
+
+func collectExcludedUUIDs(inputs ...string) map[string]bool {
+	excluded := map[string]bool{}
+	for _, s := range inputs {
+		for _, m := range reAnyUUID.FindAllString(s, -1) {
+			excluded[strings.ToLower(m)] = true
+		}
+	}
+	return excluded
+}
+
+// extractCreatedConversationID parses the newly created conversation UUID from `agentapi new-conversation`
+// stdout while strictly ignoring any UUID echoed back from the prompt, title, or projectId.
+func extractCreatedConversationID(stdout, prompt, title, projectID string) string {
+	excluded := collectExcludedUUIDs(prompt, title, projectID)
+	okID := func(s string) bool {
+		s = strings.TrimSpace(s)
+		return isUUID(s) && !excluded[strings.ToLower(s)]
+	}
+
+	// 1. Structured JSON output (preferred: agentapi prints request + response JSON).
+	trimmed := strings.TrimSpace(stdout)
+	jsonCandidates := []string{trimmed}
+	if start := strings.IndexByte(trimmed, '{'); start >= 0 {
+		if end := strings.LastIndexByte(trimmed, '}'); end > start && (start > 0 || end < len(trimmed)-1) {
+			jsonCandidates = append(jsonCandidates, trimmed[start:end+1])
+		}
+	}
+	for _, raw := range jsonCandidates {
+		if raw == "" || raw[0] != '{' {
+			continue
+		}
+		var doc map[string]any
+		if json.Unmarshal([]byte(raw), &doc) != nil {
+			continue
+		}
+		if id := findConversationIDInJSON(doc, okID); id != "" {
+			return id
+		}
+	}
+
+	// 2. Labeled lines (scan bottom-to-top so echoed prompt lines at the top are skipped).
+	lines := strings.Split(stdout, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		low := strings.ToLower(lines[i])
+		if strings.Contains(low, "conversation_id") ||
+			strings.Contains(low, "conversationid") ||
+			strings.Contains(low, "conversation id") ||
+			strings.Contains(low, "created conversation") ||
+			strings.Contains(low, "started conversation") {
+			matches := reAnyUUID.FindAllString(lines[i], -1)
+			for j := len(matches) - 1; j >= 0; j-- {
+				if okID(matches[j]) {
+					return matches[j]
+				}
+			}
+		}
+	}
+
+	// 3. Standalone UUID line (bottom-to-top).
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if okID(ln) {
+			return ln
+		}
+	}
+
+	// 4. Last non-excluded UUID anywhere in stdout.
+	matches := reAnyUUID.FindAllString(stdout, -1)
+	for i := len(matches) - 1; i >= 0; i-- {
+		if okID(matches[i]) {
+			return matches[i]
+		}
+	}
+	return ""
+}
+
+func findConversationIDInJSON(v any, okID func(string) bool) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	// Check explicit response subtrees first and never descend into echoed request/prompt/content fields.
+	for _, key := range []string{"response", "newConversation", "new_conversation", "conversation", "result", "data"} {
+		if sub, exists := m[key]; exists {
+			if id := findConversationIDInJSON(sub, okID); id != "" {
+				return id
+			}
+		}
+	}
+	for _, key := range []string{"conversationId", "conversation_id", "cascadeId", "cascade_id", "id"} {
+		if s, ok := m[key].(string); ok && okID(s) {
+			return strings.TrimSpace(s)
+		}
+	}
+	for key, sub := range m {
+		switch strings.ToLower(key) {
+		case "request", "prompt", "prompts", "content", "message", "messages", "input", "args", "projectid", "project_id", "title":
+			continue
+		}
+		if id := findConversationIDInJSON(sub, okID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
 
 func isUUID(s string) bool { return reUUID.MatchString(s) }
 
@@ -724,6 +833,9 @@ func ServeBridge() error {
 			pid = "outside-of-project"
 		}
 		cid := ""
+		excludedIDs := collectExcludedUUIDs(prompt, title, pid)
+		createdViaCLI := false
+		startedAt := time.Now().UTC()
 
 		// Prefer `agentapi new-conversation` when available: it registers a real user-initiated turn
 		// (last_user_input_time + step 0 role=user) under the resolved projectId (workspace project or
@@ -759,8 +871,45 @@ func ServeBridge() error {
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			if err := cmd.Run(); err == nil {
-				if m := regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`).FindString(stdout.String()); isUUID(m) {
-					cid = m
+				createdViaCLI = true
+				cid = extractCreatedConversationID(stdout.String(), prompt, title, pid)
+				// If agentapi created the thread cleanly but changed its stdout schema, locate the newly
+				// created conversation via ListConversations instead of spawning a duplicate thread.
+				if cid == "" && lsAddr != "" && csrfTok != "" {
+					if code, rb, lerr := callLS(ctx, "ListConversations", map[string]any{"pageSize": 20, "includeArchived": true}); lerr == nil && code < 300 {
+						var listed struct {
+							Conversations []struct {
+								ID       string `json:"id"`
+								Metadata struct {
+									CreateTime string `json:"createTime"`
+								} `json:"metadata"`
+								Annotations struct {
+									Title string `json:"title"`
+								} `json:"annotations"`
+							} `json:"conversations"`
+						}
+						if json.Unmarshal(rb, &listed) == nil {
+							cutoff := startedAt.Add(-5 * time.Second)
+							for _, c := range listed.Conversations {
+								if !isUUID(c.ID) || excludedIDs[strings.ToLower(c.ID)] {
+									continue
+								}
+								ct, terr := time.Parse(time.RFC3339Nano, c.Metadata.CreateTime)
+								if terr != nil || ct.Before(cutoff) {
+									continue
+								}
+								if title == "" || strings.TrimSpace(c.Annotations.Title) == title {
+									cid = c.ID
+									break
+								}
+							}
+						}
+					}
+				}
+				if cid == "" {
+					fmt.Fprintf(os.Stderr, "[landline-agy-bridge] new-conversation succeeded but no fresh conversationId was found in output\n")
+					writeJSON(w, 502, map[string]any{"ok": false, "error": "new-conversation succeeded but returned no fresh conversation id"})
+					return
 				}
 			} else {
 				fmt.Fprintf(os.Stderr, "[landline-agy-bridge] new-conversation failed (falling back to CreateConversation): %v\n", err)
@@ -769,7 +918,7 @@ func ServeBridge() error {
 
 		// Fallback: CreateConversation RPC with explicit projectId ("outside-of-project" or matched project UUID)
 		// + send-message --as-user so last_user_input_step_index is set and the sidebar always lists the thread.
-		if cid == "" {
+		if cid == "" && !createdViaCLI {
 			body := map[string]any{
 				"projectId": pid,
 			}
@@ -820,7 +969,8 @@ func ServeBridge() error {
 		}
 
 		// Always ensure newly created conversations are unarchived and titled in the Antigravity side panel.
-		if lsAddr != "" && csrfTok != "" {
+		// Never update a conversation ID that appeared in the prompt/title/projectId.
+		if lsAddr != "" && csrfTok != "" && isUUID(cid) && !excludedIDs[strings.ToLower(cid)] {
 			ann := map[string]any{"archived": false}
 			if req.Pinned {
 				ann["pinned"] = true

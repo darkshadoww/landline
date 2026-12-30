@@ -271,3 +271,38 @@ func TestResolveProjectIDForWorkspaceAndCreateAppConversation(t *testing.T) {
 		t.Fatalf("unexpected /create-conversation payload: %+v", got)
 	}
 }
+
+func TestExtractCreatedConversationIDIgnoresPromptUUIDs(t *testing.T) {
+	referencedID := "11111111-1111-4111-8111-111111111111"
+	projectID := "22222222-2222-4222-8222-222222222222"
+	newID := "33333333-3333-4333-8333-333333333333"
+	prompt := "Review existing thread " + referencedID + " and compare notes."
+
+	// Case 1: Structured JSON echoing the request prompt (with an existing thread UUID) before response.
+	jsonOut := `{
+  "request": {
+    "projectId": "` + projectID + `",
+    "prompt": "` + prompt + `"
+  },
+  "response": {
+    "newConversation": {
+      "conversationId": "` + newID + `"
+    }
+  }
+}`
+	if got := extractCreatedConversationID(jsonOut, prompt, "New Security Audit", projectID); got != newID {
+		t.Fatalf("JSON extraction got %q, want %q", got, newID)
+	}
+
+	// Case 2: Plain text output echoing prompt UUID first, then printing new conversation ID.
+	textOut := "Prompt: " + prompt + "\nProject: " + projectID + "\nCreated conversation: " + newID + "\n"
+	if got := extractCreatedConversationID(textOut, prompt, "New Security Audit", projectID); got != newID {
+		t.Fatalf("text extraction got %q, want %q", got, newID)
+	}
+
+	// Case 3: Output ONLY echoes prompt UUID (no fresh ID present) -> must return empty, never rename existing thread.
+	onlyEcho := `{"request":{"prompt":"` + prompt + `"}}`
+	if got := extractCreatedConversationID(onlyEcho, prompt, "New Security Audit", projectID); got != "" {
+		t.Fatalf("expected empty when only prompt UUID is echoed, got %q", got)
+	}
+}
