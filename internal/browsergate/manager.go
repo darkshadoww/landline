@@ -80,6 +80,8 @@ type activeStreamState struct {
 	sessionID   string
 	sink        StreamSink
 	windowFrame Rect
+	titleHint   string
+	tabURL      string
 	crop        Rect
 	baseCrop    Rect
 	sheetCrop   *Rect
@@ -99,14 +101,16 @@ type Manager struct {
 	Now        func() time.Time
 	OnComplete func(sess SessionSummary, cb Callback, reason string)
 
-	mu         sync.Mutex
-	driver     Driver
-	inspector  Inspector
-	sessions   map[string]*Session // active sessions
-	archive    map[string]*Session // recently closed sessions (for status inspection, never reopenable)
-	active     *activeStreamState
-	stopSweep  chan struct{}
-	closedOnce sync.Once
+	mu            sync.Mutex
+	driver        Driver
+	inspector     Inspector
+	cachedMCP     *MCPInspector
+	cachedMCPURL  string
+	sessions      map[string]*Session // active sessions
+	archive       map[string]*Session // recently closed sessions (for status inspection, never reopenable)
+	active        *activeStreamState
+	stopSweep     chan struct{}
+	closedOnce    sync.Once
 }
 
 func NewManager(s *store.Store, driver Driver, inspector Inspector) *Manager {
@@ -142,7 +146,49 @@ func (m *Manager) getInspector() Inspector {
 		return ins
 	}
 	cfg := LoadConfig(m.Store)
-	return NewMCPInspector(cfg.CDPMuxURL)
+	u := strings.TrimSpace(cfg.CDPMuxURL)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cachedMCP != nil && m.cachedMCPURL == u {
+		return m.cachedMCP
+	}
+	m.cachedMCP = NewMCPInspector(u)
+	m.cachedMCPURL = u
+	return m.cachedMCP
+}
+
+// ensureTabVisible selects the target tab and verifies it is actually visible in Chrome.
+// If Chrome kept another tab active in that window (document.visibilityState !== "visible"),
+// it retries selection and invokes OS-level tab focus before returning the latest PageInfo.
+func (m *Manager) ensureTabVisible(ctx context.Context, ins Inspector, sess *Session) (*PageInfo, error) {
+	if err := ins.SelectPage(ctx, sess.PageID); err != nil {
+		return nil, err
+	}
+	info, err := ins.InspectPage(ctx, sess.PageID, sess.Selector, sess.Padding, sess.DoneSelector)
+	if err != nil || info == nil {
+		return info, err
+	}
+	focuser, hasFocuser := ins.(TabFocuser)
+	for attempt := 0; attempt < 2 && info.Hidden; attempt++ {
+		if hasFocuser {
+			_ = focuser.FocusTab(ctx, info.URL, info.Title)
+		}
+		_ = ins.SelectPage(ctx, sess.PageID)
+		select {
+		case <-ctx.Done():
+			return info, ctx.Err()
+		case <-time.After(120 * time.Millisecond):
+		}
+		next, nerr := ins.InspectPage(ctx, sess.PageID, sess.Selector, sess.Padding, sess.DoneSelector)
+		if nerr == nil && next != nil {
+			info = next
+		}
+	}
+	// Even when the tab is visible inside its own window, another Chrome window may be on top.
+	if hasFocuser && !info.HasFocus {
+		_ = focuser.FocusTab(ctx, info.URL, info.Title)
+	}
+	return info, nil
 }
 
 func (m *Manager) Config() Config {
@@ -552,11 +598,7 @@ func (m *Manager) Attach(ctx context.Context, id string, sink StreamSink) error 
 	})
 
 	ins := m.getInspector()
-	if err := ins.SelectPage(ctx, sess.PageID); err != nil {
-		sink.SendEvent(map[string]any{"event": "error", "message": err.Error()})
-		return err
-	}
-	info, err := ins.InspectPage(ctx, sess.PageID, sess.Selector, sess.Padding, sess.DoneSelector)
+	info, err := m.ensureTabVisible(ctx, ins, sess)
 	if err != nil {
 		sink.SendEvent(map[string]any{"event": "error", "message": err.Error()})
 		return err
@@ -581,6 +623,8 @@ func (m *Manager) Attach(ctx context.Context, id string, sink StreamSink) error 
 	state.innerWidth = info.InnerWidth
 	state.innerHeight = info.InnerHeight
 	state.windowFrame = Rect{X: info.ScreenX, Y: info.ScreenY, Width: info.OuterWidth, Height: info.OuterHeight}
+	state.titleHint = info.Title
+	state.tabURL = info.URL
 	state.crop = initialCrop
 	state.baseCrop = initialCrop
 	m.mu.Unlock()
@@ -716,9 +760,10 @@ func (m *Manager) HandleInput(ctx context.Context, id string, sink StreamSink, m
 		}
 		sess.Interactions++
 		sheetOpen := state.sheetCrop != nil
+		titleHint := state.titleHint
 		m.mu.Unlock()
 		if !sheetOpen {
-			_ = m.driver.Send(map[string]any{"op": "focus"})
+			_ = m.driver.Send(map[string]any{"op": "focus", "titleHint": titleHint})
 		}
 		_ = m.driver.Send(map[string]any{"op": "text", "value": val})
 	case "key":
@@ -729,10 +774,11 @@ func (m *Manager) HandleInput(ctx context.Context, id string, sink StreamSink, m
 		}
 		sess.Interactions++
 		sheetOpen := state.sheetCrop != nil
+		titleHint := state.titleHint
 		mods := asStringSlice(msg["modifiers"])
 		m.mu.Unlock()
 		if !sheetOpen {
-			_ = m.driver.Send(map[string]any{"op": "focus"})
+			_ = m.driver.Send(map[string]any{"op": "focus", "titleHint": titleHint})
 		}
 		_ = m.driver.Send(map[string]any{"op": "key", "name": name, "modifiers": mods})
 	case "cropAdjust":
@@ -793,9 +839,14 @@ func (m *Manager) checkActiveInputAfterTap(id string, sink StreamSink, pageID in
 
 func (m *Manager) recenter(ctx context.Context, id string, sink StreamSink, pageID int, sel string, pad int, doneSel string) {
 	ins := m.getInspector()
-	_ = ins.SelectPage(ctx, pageID)
-	info, err := ins.InspectPage(ctx, pageID, sel, pad, doneSel)
-	if err != nil {
+	tmpSess := &Session{
+		SessionSummary: SessionSummary{PageID: pageID},
+		Selector:       sel,
+		Padding:        pad,
+		DoneSelector:   doneSel,
+	}
+	info, err := m.ensureTabVisible(ctx, ins, tmpSess)
+	if err != nil || info == nil {
 		return
 	}
 	chromeTop := math.Max(0, info.OuterHeight-info.InnerHeight)
@@ -812,11 +863,13 @@ func (m *Manager) recenter(ctx context.Context, id string, sink StreamSink, page
 	m.active.innerWidth = info.InnerWidth
 	m.active.innerHeight = info.InnerHeight
 	m.active.windowFrame = Rect{X: info.ScreenX, Y: info.ScreenY, Width: info.OuterWidth, Height: info.OuterHeight}
+	m.active.titleHint = info.Title
+	m.active.tabURL = info.URL
 	m.active.crop = next
 	m.active.baseCrop = next
 	m.active.viewMode = "fit"
 	m.mu.Unlock()
-	_ = m.driver.Send(map[string]any{"op": "focus"})
+	_ = m.driver.Send(map[string]any{"op": "focus", "titleHint": info.Title})
 	_ = m.driver.Send(map[string]any{"op": "crop", "crop": next, "fps": DefaultFPS, "quality": DefaultQuality})
 	sink.SendEvent(map[string]any{"event": "crop", "crop": next, "view_mode": "fit"})
 }
@@ -839,11 +892,34 @@ func (m *Manager) pollLoop(ctx context.Context, state *activeStreamState, sess *
 				continue
 			}
 			pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			cur, err := m.getInspector().InspectPage(pctx, sess.PageID, sess.Selector, sess.Padding, sess.DoneSelector)
+			ins := m.getInspector()
+			cur, err := ins.InspectPage(pctx, sess.PageID, sess.Selector, sess.Padding, sess.DoneSelector)
+			if err == nil && cur != nil && !sheetOpen && cur.Hidden {
+				// Another tab took focus in this Chrome window while Browser Gate is active.
+				// Immediately re-select the target tab and re-raise its window.
+				if focuser, hasFocuser := ins.(TabFocuser); hasFocuser {
+					_ = focuser.FocusTab(pctx, cur.URL, cur.Title)
+				}
+				_ = ins.SelectPage(pctx, sess.PageID)
+				_ = m.driver.Send(map[string]any{"op": "focus", "titleHint": cur.Title})
+				if refreshed, rerr := ins.InspectPage(pctx, sess.PageID, sess.Selector, sess.Padding, sess.DoneSelector); rerr == nil && refreshed != nil {
+					cur = refreshed
+				}
+			}
 			cancel()
 			if err != nil || cur == nil {
 				continue
 			}
+			m.mu.Lock()
+			if m.active == state {
+				if cur.Title != "" {
+					state.titleHint = cur.Title
+				}
+				if cur.URL != "" {
+					state.tabURL = cur.URL
+				}
+			}
+			m.mu.Unlock()
 			navigated := sess.DoneOnNavigate && sess.InitialURL != "" && cur.URL != sess.InitialURL
 			if cur.Solved || navigated {
 				reason := "solved"

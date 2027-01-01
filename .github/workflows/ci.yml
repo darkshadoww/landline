@@ -39,6 +39,7 @@ jobs:
           go test -race \
             ./internal/antigravity \
             ./internal/awake \
+            ./internal/browsergate \
             ./internal/calls \
             ./internal/contacts \
             ./internal/core \

@@ -110,16 +110,18 @@ def build_install_and_drain_js(
     if (tabPrefix && !document.title.startsWith(tabPrefix)) {{
       document.title = tabPrefix + document.title;
     }}
-    const st = (window.__twIcon = window.__twIcon || {{ busy: false, lastSrc: '', dataUrl: '', origSrc: '' }});
+    const st = (window.__twIcon = window.__twIcon || {{ busy: false, lastSrc: '', dataUrl: '', origSrc: '', failedSrc: '' }});
     const siteIconEl = Array.from(document.querySelectorAll('link[rel*="icon"]')).find(
       (el) => el.getAttribute('data-tw-favicon') !== '1' && el.href
     );
     if (siteIconEl && siteIconEl.href) {{
+      if (st.origSrc !== siteIconEl.href) st.failedSrc = '';
       st.origSrc = siteIconEl.href;
     }}
     const setComposited = (src, dataUrl) => {{
       st.lastSrc = src;
       st.dataUrl = dataUrl;
+      st.failedSrc = '';
       let icon = document.querySelector('link[data-tw-favicon="1"]');
       document.querySelectorAll('link[rel*="icon"]').forEach((el) => {{
         if (el !== icon) el.remove();
@@ -139,7 +141,7 @@ def build_install_and_drain_js(
       setComposited(st.lastSrc, st.dataUrl);
       return;
     }}
-    if (st.busy) return;
+    if (st.busy || (st.failedSrc && st.failedSrc === (st.origSrc || location.origin + '/favicon.ico'))) return;
     st.busy = true;
     const drawWithBadge = (url) => new Promise((resolve) => {{
       const img = new Image();
@@ -212,6 +214,7 @@ def build_install_and_drain_js(
             return;
           }}
         }}
+        st.failedSrc = st.origSrc || (location.origin + '/favicon.ico');
       }} finally {{
         st.busy = false;
       }}
@@ -220,8 +223,21 @@ def build_install_and_drain_js(
   window.__twApplyTabMark = applyTabMark;
   window.__tw = window.__tw || {{}};
   if (!window.__tw[ns]) {{
-    const state = {{ queue: [], seenDomIds: new Set(), observer: null, titleObserver: null, v2Icon: true }};
+    const MAX_SEEN_IDS = 2000;
+    const state = {{ queue: [], seenDomIds: new Set(), observer: null, titleObserver: null, scanTimer: null, v2Icon: true }};
+    const trimSeen = () => {{
+      if (state.seenDomIds.size <= MAX_SEEN_IDS) return;
+      const drop = state.seenDomIds.size - Math.floor(MAX_SEEN_IDS * 0.75);
+      let n = 0;
+      for (const k of state.seenDomIds) {{
+        state.seenDomIds.delete(k);
+        if (++n >= drop) break;
+      }}
+    }};
     const scan = () => {{
+      const curTitleEl = cfg.titleSelector ? document.querySelector(cfg.titleSelector) : null;
+      const curTitle = (curTitleEl?.innerText || document.title || '').trim();
+      if (titleContains && !curTitle.includes(titleContains)) return;
       const items = document.querySelectorAll(cfg.itemSelector);
       for (const el of items) {{
         const id = (cfg.idAttr ? el.getAttribute(cfg.idAttr) : '') || el.id || '';
@@ -239,11 +255,19 @@ def build_install_and_drain_js(
         if (!body && !hasImage) continue;
         state.queue.push({{ id: key, author, time, body: body.slice(0, 1200), hasImage }});
       }}
+      trimSeen();
+    }};
+    const scheduleScan = () => {{
+      if (state.scanTimer) return;
+      state.scanTimer = setTimeout(() => {{
+        state.scanTimer = null;
+        scan();
+      }}, 250);
     }};
     const root = document.querySelector(cfg.rootSelector) || document.body;
     scan();
-    const obs = new MutationObserver(() => scan());
-    obs.observe(root, {{ childList: true, subtree: true, characterData: true }});
+    const obs = new MutationObserver(() => scheduleScan());
+    obs.observe(root, {{ childList: true, subtree: true }});
     state.observer = obs;
     if (shouldMarkTab) {{
       applyTabMark();
@@ -274,12 +298,29 @@ def build_install_and_drain_js(
 }}"""
 
 
-def mcp_call(mcp_url: str, req_id: int, method: str, params: dict) -> dict:
+def _default_mcp_token() -> str:
+    env_tok = os.environ.get("LANDLINE_CHROME_MCP_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    try:
+        tp = Path.home() / ".gemini/config/chrome-devtools-mux/token"
+        if tp.is_file():
+            return tp.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def mcp_call(mcp_url: str, req_id: int, method: str, params: dict, token: str | None = None) -> dict:
     body = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    tok = _default_mcp_token() if token is None else token
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
     req = urllib.request.Request(
         mcp_url,
         data=body,
-        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -482,7 +523,8 @@ def main() -> int:
         mark_tab=not args.no_mark_tab,
     )
 
-    notified_ids: set[str] = set()
+    notified_ids: dict[str, None] = {}
+    MAX_NOTIFIED_IDS = 2000
     pending: list[dict] = []
     first_buffered_at: float | None = None
     last_activity_at: float | None = None
@@ -496,6 +538,7 @@ def main() -> int:
 
     while True:
         now = time.monotonic()
+        sleep_seconds = args.poll_seconds
         try:
             page_id = find_page_id(args.mcp_url, req_id, cfg["urlPattern"], args.title_contains)
             req_id += 1
@@ -532,7 +575,10 @@ def main() -> int:
                             qid = q.get("id")
                             if not qid or qid in seen or qid in notified_ids:
                                 continue
-                            notified_ids.add(qid)
+                            notified_ids[qid] = None
+                            if len(notified_ids) > MAX_NOTIFIED_IDS:
+                                for old_id in list(notified_ids.keys())[: len(notified_ids) - int(MAX_NOTIFIED_IDS * 0.75)]:
+                                    notified_ids.pop(old_id, None)
                             if ignore_re and (ignore_re.search(str(qid)) or ignore_re.search(str(q.get("author") or ""))):
                                 continue
                             fresh.append(q)
@@ -546,10 +592,13 @@ def main() -> int:
                                 last_activity_at = now
             elif args.once:
                 print(json.dumps({"pageId": None, "error": "No matching tab found"}), flush=True)
+            else:
+                sleep_seconds = min(max(args.poll_seconds * 4, 60), 120)
         except Exception as e:
             print(f"Watcher error: {e}", file=sys.stderr, flush=True)
             if args.once:
                 return 1
+            sleep_seconds = min(max(args.poll_seconds * 4, 60), 120)
         if should_flush_digest(
             pending,
             time.monotonic(),
@@ -567,7 +616,7 @@ def main() -> int:
                 print(f"Digest dispatch error: {e}", file=sys.stderr, flush=True)
         if args.once:
             return 0
-        time.sleep(args.poll_seconds)
+        time.sleep(sleep_seconds)
 
 
 if __name__ == "__main__":

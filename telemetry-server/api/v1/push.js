@@ -97,10 +97,102 @@ function sendAPNs({ host, token, topic, jwt, priority, payload }) {
 
 const HEX_RE = /^[0-9a-fA-F]{32,256}$/;
 const GATE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+const MAX_BODY_BYTES = 4096;
+
+// Sliding-window in-memory abuse protection (per warm serverless instance).
+// Bounds APNs flooding and fake-token spraying without breaking zero-config Landline clients.
+const IP_WINDOW_MS = 60_000;
+const IP_MAX_REQS = 30;
+const TOKEN_WINDOW_MS = 60_000;
+const TOKEN_MAX_REQS = 15;
+const BAD_WINDOW_MS = 300_000;
+const BAD_MAX_REQS = 5;
+const MAX_BUCKETS = 2048;
+
+const ipBuckets = new Map();
+const tokenBuckets = new Map();
+const badIpBuckets = new Map();
+
+function getClientIP(req) {
+  const fwd = String(req.headers?.["x-forwarded-for"] || "");
+  if (fwd) {
+    const first = fwd.split(",")[0].trim();
+    if (first) return first;
+  }
+  return String(req.headers?.["x-real-ip"] || req.socket?.remoteAddress || "unknown");
+}
+
+function pruneMap(map, windowMs, now) {
+  if (map.size <= MAX_BUCKETS) return;
+  for (const [k, arr] of map) {
+    const fresh = arr.filter((t) => now - t < windowMs);
+    if (fresh.length === 0) map.delete(k);
+    else map.set(k, fresh);
+  }
+}
+
+function hitLimit(map, key, windowMs, maxCount, record = true) {
+  const now = Date.now();
+  pruneMap(map, windowMs, now);
+  const prev = map.get(key) || [];
+  const fresh = prev.filter((t) => now - t < windowMs);
+  if (fresh.length >= maxCount) {
+    map.set(key, fresh);
+    return true;
+  }
+  if (record) {
+    fresh.push(now);
+    map.set(key, fresh);
+  }
+  return false;
+}
+
+function recordBadAttempt(ip) {
+  const now = Date.now();
+  pruneMap(badIpBuckets, BAD_WINDOW_MS, now);
+  const prev = badIpBuckets.get(ip) || [];
+  const fresh = prev.filter((t) => now - t < BAD_WINDOW_MS);
+  fresh.push(now);
+  badIpBuckets.set(ip, fresh);
+}
+
+function timingSafeMatch(a, b) {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
 
 export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+
   if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
     res.status(405).json({ ok: false, error: "method_not_allowed" });
+    return;
+  }
+
+  // Optional bearer auth when PUSH_RELAY_TOKEN is configured in env.
+  const requiredToken = (process.env.PUSH_RELAY_TOKEN || "").trim();
+  if (requiredToken) {
+    const authHeader = String(req.headers?.authorization || "").trim();
+    const supplied = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!supplied || !timingSafeMatch(supplied, requiredToken)) {
+      res.status(401).json({ ok: false, reason: "unauthorized" });
+      return;
+    }
+  }
+
+  const clientIP = getClientIP(req);
+  if (hitLimit(badIpBuckets, clientIP, BAD_WINDOW_MS, BAD_MAX_REQS, false)) {
+    res.setHeader("Retry-After", "300");
+    res.status(429).json({ ok: false, reason: "rate_limited" });
+    return;
+  }
+  if (hitLimit(ipBuckets, clientIP, IP_WINDOW_MS, IP_MAX_REQS, true)) {
+    res.setHeader("Retry-After", "60");
+    res.status(429).json({ ok: false, reason: "rate_limited" });
     return;
   }
 
@@ -113,7 +205,12 @@ export default async function handler(req, res) {
     return;
   }
 
-  const input = typeof req.body === "object" && req.body ? req.body : {};
+  const input = typeof req.body === "object" && req.body && !Array.isArray(req.body) ? req.body : {};
+  if (JSON.stringify(input).length > MAX_BODY_BYTES) {
+    res.status(413).json({ ok: false, reason: "payload_too_large" });
+    return;
+  }
+
   const token = String(input.token || "").trim();
   const title = String(input.title || "").trim().slice(0, 120);
   const body = String(input.body || "").trim().slice(0, 500);
@@ -123,8 +220,14 @@ export default async function handler(req, res) {
   const threadID = String(input.thread_id || "").trim().slice(0, 80);
   const priority = String(input.priority || "high").trim().toLowerCase();
 
-  if (!HEX_RE.test(token)) {
+  if (!HEX_RE.test(token) || token.length % 2 !== 0) {
+    recordBadAttempt(clientIP);
     res.status(400).json({ ok: false, reason: "invalid_token" });
+    return;
+  }
+  if (hitLimit(tokenBuckets, token.toLowerCase(), TOKEN_WINDOW_MS, TOKEN_MAX_REQS, true)) {
+    res.setHeader("Retry-After", "60");
+    res.status(429).json({ ok: false, reason: "token_rate_limited" });
     return;
   }
   if (!title || !body) {
@@ -166,6 +269,9 @@ export default async function handler(req, res) {
     if (out.status === 200) {
       res.status(200).json({ ok: true, apns_id: out.apnsID });
       return;
+    }
+    if (out.status >= 400 && out.status < 500) {
+      recordBadAttempt(clientIP);
     }
     res.status(out.status >= 400 && out.status < 600 ? out.status : 502).json({
       ok: false,

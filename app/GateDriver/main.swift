@@ -80,11 +80,22 @@ let wire = WireWriter()
 let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
 // MARK: - Window raising & focus
+func titleMatches(_ windowTitle: String?, hint: String?) -> Bool {
+    guard let wt = windowTitle, !wt.isEmpty, let h = hint, !h.isEmpty else { return false }
+    if wt.localizedCaseInsensitiveContains(h) { return true }
+    if h.count > 20 {
+        let prefix = String(h.prefix(20))
+        if wt.localizedCaseInsensitiveContains(prefix) { return true }
+    }
+    return false
+}
+
 func raiseChromeWindow(pid: pid_t, frame: CGRect, titleHint: String?) {
     if let app = NSRunningApplication(processIdentifier: pid) {
         app.activate()
     }
     let axApp = AXUIElementCreateApplication(pid)
+    AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     var ref: CFTypeRef?
     let err = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref)
     guard err == .success, let axWindows = ref as? [AXUIElement] else { return }
@@ -108,12 +119,10 @@ func raiseChromeWindow(pid: pid_t, frame: CGRect, titleHint: String?) {
         let dist = abs(pos.x - frame.origin.x) + abs(pos.y - frame.origin.y)
             + abs(size.width - frame.width) + abs(size.height - frame.height)
         var score = Double(dist)
-        if let hint = titleHint, !hint.isEmpty {
-            var titleRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
-               let t = titleRef as? String, t.localizedCaseInsensitiveContains(hint) {
-                score -= 50.0
-            }
+        var titleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
+           let t = titleRef as? String, titleMatches(t, hint: titleHint) {
+            score -= 100_000.0
         }
         if score < bestScore {
             bestScore = score
@@ -122,9 +131,42 @@ func raiseChromeWindow(pid: pid_t, frame: CGRect, titleHint: String?) {
     }
 
     if let target = best {
-        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
     }
+}
+
+func isTargetChromeWindowFrontmost(pid: pid_t, frame: CGRect, titleHint: String?) -> Bool {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    let axApp = AXUIElementCreateApplication(pid)
+    var mainRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &mainRef) == .success,
+          let mainWin = mainRef else { return false }
+    let axWin = mainWin as! AXUIElement
+    if let th = titleHint, !th.isEmpty {
+        var titleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axWin, kAXTitleAttribute as CFString, &titleRef) == .success,
+           let t = titleRef as? String {
+            return titleMatches(t, hint: th)
+        }
+    }
+    var posRef: CFTypeRef?
+    var sizeRef: CFTypeRef?
+    var pos = CGPoint.zero
+    var size = CGSize.zero
+    if AXUIElementCopyAttributeValue(axWin, kAXPositionAttribute as CFString, &posRef) == .success,
+       let pv = posRef, CFGetTypeID(pv) == AXValueGetTypeID() {
+        AXValueGetValue(pv as! AXValue, .cgPoint, &pos)
+    }
+    if AXUIElementCopyAttributeValue(axWin, kAXSizeAttribute as CFString, &sizeRef) == .success,
+       let sv = sizeRef, CFGetTypeID(sv) == AXValueGetTypeID() {
+        AXValueGetValue(sv as! AXValue, .cgSize, &size)
+    }
+    let dist = abs(pos.x - frame.origin.x) + abs(pos.y - frame.origin.y)
+        + abs(size.width - frame.width) + abs(size.height - frame.height)
+    return dist <= 24
 }
 
 // MARK: - Input dispatch (CGEvent)
@@ -138,7 +180,7 @@ final class InputDriver {
         if type == .leftMouseDown || type == .leftMouseUp || type == .rightMouseDown || type == .rightMouseUp {
             ev.setIntegerValueField(.mouseEventClickState, value: clickCount)
         }
-        ev.post(tap: .cghidEventTap)
+        ev.post(tap: .cgSessionEventTap)
     }
 
     func move(x: Double, y: Double) {
@@ -160,7 +202,9 @@ final class InputDriver {
         lastClickPos = pt
         lastClickTime = now
 
+        CGWarpMouseCursorPosition(pt)
         postMouse(.mouseMoved, at: pt)
+        usleep(8000)
         if button == "right" {
             postMouse(.rightMouseDown, at: pt, button: .right, clickCount: 1)
         } else {
@@ -186,7 +230,7 @@ final class InputDriver {
         let pt = CGPoint(x: x, y: y)
         postMouse(.mouseMoved, at: pt)
         if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
-            ev.post(tap: .cghidEventTap)
+            ev.post(tap: .cgSessionEventTap)
         }
     }
 
@@ -198,8 +242,8 @@ final class InputDriver {
                let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
                 down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
                 up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
+                down.post(tap: .cgSessionEventTap)
+                up.post(tap: .cgSessionEventTap)
                 usleep(6000)
             }
         }
@@ -239,9 +283,9 @@ final class InputDriver {
            let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) {
             down.flags = flags
             up.flags = flags
-            down.post(tap: .cghidEventTap)
+            down.post(tap: .cgSessionEventTap)
             usleep(10000)
-            up.post(tap: .cghidEventTap)
+            up.post(tap: .cgSessionEventTap)
         }
     }
 }
@@ -251,6 +295,7 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private let videoQueue = DispatchQueue(label: "com.landline.gate.video", qos: .userInteractive)
     private var currentWindow: SCWindow?
+    private var currentTitleHint: String?
     private var currentDisplay: SCDisplay?
     private var baseWindowCrop: CGRect = .zero
     private var activeSheetId: CGWindowID?
@@ -290,8 +335,8 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
                 let dw = abs(Double(w.frame.width) - Double(hint.width))
                 let dh = abs(Double(w.frame.height) - Double(hint.height))
                 var score = dx + dy + dw + dh
-                if let th = titleHint, !th.isEmpty, (w.title ?? "").localizedCaseInsensitiveContains(th) {
-                    score -= 40.0
+                if titleMatches(w.title, hint: titleHint) {
+                    score -= 100_000.0
                 }
                 if !w.isOnScreen { score += 500.0 }
                 if score < bestScore {
@@ -302,7 +347,7 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
             if let b = best { return b }
         }
         if let th = titleHint, !th.isEmpty,
-           let matched = wins.first(where: { ($0.title ?? "").localizedCaseInsensitiveContains(th) }) {
+           let matched = wins.first(where: { titleMatches($0.title, hint: th) }) {
             return matched
         }
         return wins.first(where: { $0.isOnScreen }) ?? wins.first
@@ -332,11 +377,19 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
                 continue
             }
 
-            if app == "Google Chrome" && title.isEmpty {
-                let inter = mainFrame.intersection(f)
-                let overlapRatio = inter.isNull ? 0 : (inter.width * inter.height) / (f.width * f.height)
-                if overlapRatio > 0.65 && f.width < mainFrame.width * 0.85 && f.height < mainFrame.height * 0.85 {
-                    candidates.append((w, 2))
+            if app == "Google Chrome" {
+                let lowerTitle = title.lowercased()
+                let isChromeAuthSheet = title.isEmpty ||
+                    lowerTitle.contains("passkey") ||
+                    lowerTitle.contains("security key") ||
+                    lowerTitle.contains("verify your identity") ||
+                    lowerTitle.contains("sign in with")
+                if isChromeAuthSheet {
+                    let inter = mainFrame.intersection(f)
+                    let overlapRatio = inter.isNull ? 0 : (inter.width * inter.height) / (f.width * f.height)
+                    if overlapRatio > 0.65 && f.width < mainFrame.width * 0.85 && f.height < mainFrame.height * 0.85 {
+                        candidates.append((w, 2))
+                    }
                 }
             }
         }
@@ -374,18 +427,40 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
         return cfg
     }
 
-    private func startUnderlyingStream(filter: SCContentFilter, cfg: SCStreamConfiguration) async throws {
-        if let old = stream {
+    private func swapStream(_ next: SCStream?, resetFrameTimer: Bool = true) -> SCStream? {
+        encodeLock.lock()
+        let prev = stream
+        stream = next
+        activeGen += 1
+        if resetFrameTimer { lastFrameSentAt = 0 }
+        encodeLock.unlock()
+        return prev
+    }
+
+    private func clearStreamIfMatches(_ target: SCStream) {
+        encodeLock.lock()
+        if stream === target {
             stream = nil
-            bumpGen(resetFrameTimer: true)
+            activeGen += 1
+        }
+        encodeLock.unlock()
+    }
+
+    private func startUnderlyingStream(filter: SCContentFilter, cfg: SCStreamConfiguration) async throws {
+        if let old = swapStream(nil, resetFrameTimer: true) {
             do { try await old.stopCapture() } catch {}
-        } else {
-            bumpGen(resetFrameTimer: true)
         }
         let s = SCStream(filter: filter, configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
-        try await s.startCapture()
-        self.stream = s
+        // Assign self.stream BEFORE startCapture() so the initial .complete frame
+        // delivered on videoQueue during startCapture() is never dropped on static pages.
+        _ = swapStream(s, resetFrameTimer: true)
+        do {
+            try await s.startCapture()
+        } catch {
+            clearStreamIfMatches(s)
+            throw error
+        }
     }
 
     private func startSheetWatcher() {
@@ -487,11 +562,13 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
                 return
             }
             if raise, let pid = win.owningApplication?.processID {
+                let effectiveHint = (titleHint?.isEmpty == false) ? titleHint : win.title
                 await MainActor.run {
-                    raiseChromeWindow(pid: pid, frame: win.frame, titleHint: win.title)
+                    raiseChromeWindow(pid: pid, frame: win.frame, titleHint: effectiveHint)
                 }
             }
             self.currentWindow = win
+            self.currentTitleHint = (titleHint?.isEmpty == false) ? titleHint : win.title
             self.currentDisplay = content.displays.first
             self.currentFps = fps
             self.currentQuality = quality
@@ -593,6 +670,7 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
         self.baseWindowCrop = cfg.sourceRect
         do {
             if activeSheetId == nil, let s = stream {
+                bumpGen(resetFrameTimer: true)
                 try await s.updateConfiguration(cfg)
                 wire.sendJSON([
                     "event": "cropped",
@@ -611,33 +689,49 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func focusCurrent() async {
+    func focusCurrent(titleHint: String? = nil) async {
         guard activeSheetId == nil, let win = currentWindow, let pid = win.owningApplication?.processID else { return }
+        if let th = titleHint, !th.isEmpty {
+            self.currentTitleHint = th
+        }
+        let effectiveHint = self.currentTitleHint ?? win.title
         await MainActor.run {
-            raiseChromeWindow(pid: pid, frame: win.frame, titleHint: win.title)
+            raiseChromeWindow(pid: pid, frame: win.frame, titleHint: effectiveHint)
         }
     }
 
     func ensureFrontmostIfNeeded() async {
-        if activeSheetId != nil { return }
         guard let win = currentWindow, let pid = win.owningApplication?.processID else { return }
+        if activeSheetId != nil {
+            let needsActivate = await MainActor.run { () -> Bool in
+                NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+            }
+            if needsActivate {
+                await MainActor.run {
+                    if let app = NSRunningApplication(processIdentifier: pid) {
+                        app.activate()
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return
+        }
+        let effectiveHint = self.currentTitleHint ?? win.title
         let needsRaise = await MainActor.run { () -> Bool in
-            NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+            !isTargetChromeWindowFrontmost(pid: pid, frame: win.frame, titleHint: effectiveHint)
         }
         if needsRaise {
             await MainActor.run {
-                raiseChromeWindow(pid: pid, frame: win.frame, titleHint: win.title)
+                raiseChromeWindow(pid: pid, frame: win.frame, titleHint: effectiveHint)
             }
-            try? await Task.sleep(nanoseconds: 40_000_000)
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }
 
     func stop() async {
         sheetPollTask?.cancel()
         sheetPollTask = nil
-        bumpGen()
-        if let s = stream {
-            stream = nil
+        if let s = swapStream(nil, resetFrameTimer: false) {
             do { try await s.stopCapture() } catch {}
         }
         currentWindow = nil
@@ -652,7 +746,7 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid, stream === self.stream else { return }
+        guard type == .screen, sampleBuffer.isValid else { return }
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let firstAtt = attachments.first,
               let statusRaw = firstAtt[.status] as? Int,
@@ -661,6 +755,10 @@ final class StreamController: NSObject, SCStreamOutput, SCStreamDelegate {
 
         let now = Date().timeIntervalSinceReferenceDate
         encodeLock.lock()
+        guard stream === self.stream else {
+            encodeLock.unlock()
+            return
+        }
         let gen = activeGen
         if encoding || (now - lastFrameSentAt) < (minInterval * 0.85) {
             encodeLock.unlock()
@@ -729,6 +827,17 @@ func enqueueStream(_ work: @escaping @Sendable () async -> Void) {
     }
 }
 
+// Strict FIFO input queue so fast phone taps (down followed milliseconds later by up)
+// never race ensureFrontmostIfNeeded() and post mouseUp before mouseDown.
+var inputQueue = Task<Void, Never> {}
+func enqueueInput(_ work: @escaping @Sendable () async -> Void) {
+    let prev = inputQueue
+    inputQueue = Task {
+        _ = await prev.value
+        await work()
+    }
+}
+
 DispatchQueue.global(qos: .userInteractive).async {
     while let line = readLine(strippingNewline: true) {
         guard !line.isEmpty,
@@ -781,7 +890,8 @@ DispatchQueue.global(qos: .userInteractive).async {
             }
 
         case "focus":
-            enqueueStream { await controller.focusCurrent() }
+            let titleHint = cmd["titleHint"] as? String
+            enqueueStream { await controller.focusCurrent(titleHint: titleHint) }
 
         case "stop":
             enqueueStream {
@@ -791,13 +901,13 @@ DispatchQueue.global(qos: .userInteractive).async {
 
         case "move":
             if let x = cmd["x"] as? Double, let y = cmd["y"] as? Double {
-                input.move(x: x, y: y)
+                enqueueInput { input.move(x: x, y: y) }
             }
 
         case "down":
             if let x = cmd["x"] as? Double, let y = cmd["y"] as? Double {
                 let btn = cmd["button"] as? String ?? "left"
-                Task {
+                enqueueInput {
                     await controller.ensureFrontmostIfNeeded()
                     input.down(x: x, y: y, button: btn)
                 }
@@ -805,31 +915,37 @@ DispatchQueue.global(qos: .userInteractive).async {
 
         case "drag":
             if let x = cmd["x"] as? Double, let y = cmd["y"] as? Double {
-                input.drag(x: x, y: y)
+                enqueueInput { input.drag(x: x, y: y) }
             }
 
         case "up":
             if let x = cmd["x"] as? Double, let y = cmd["y"] as? Double {
                 let btn = cmd["button"] as? String ?? "left"
-                input.up(x: x, y: y, button: btn)
+                enqueueInput { input.up(x: x, y: y, button: btn) }
             }
 
         case "wheel":
             if let x = cmd["x"] as? Double, let y = cmd["y"] as? Double {
                 let dx = Int32(cmd["dx"] as? Double ?? 0)
                 let dy = Int32(cmd["dy"] as? Double ?? 0)
-                input.wheel(x: x, y: y, dx: dx, dy: dy)
+                enqueueInput { input.wheel(x: x, y: y, dx: dx, dy: dy) }
             }
 
         case "text":
             if let value = cmd["value"] as? String {
-                input.typeText(value)
+                enqueueInput {
+                    await controller.ensureFrontmostIfNeeded()
+                    input.typeText(value)
+                }
             }
 
         case "key":
             if let name = cmd["name"] as? String {
                 let mods = cmd["modifiers"] as? [String] ?? []
-                input.pressKey(name: name, modifiers: mods)
+                enqueueInput {
+                    await controller.ensureFrontmostIfNeeded()
+                    input.pressKey(name: name, modifiers: mods)
+                }
             }
 
         default:

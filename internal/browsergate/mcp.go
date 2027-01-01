@@ -7,7 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +48,8 @@ type PageInfo struct {
 	ActiveInput        ActiveInputInfo `json:"activeInput"`
 	PagePrefersNumeric bool            `json:"pagePrefersNumeric"`
 	Solved             bool            `json:"solved"`
+	Hidden             bool            `json:"hidden"`
+	HasFocus           bool            `json:"hasFocus"`
 }
 
 // Inspector abstracts Chrome tab activation and DOM challenge inspection.
@@ -53,10 +59,17 @@ type Inspector interface {
 	DetectActiveInput(ctx context.Context, pageID int) (*ActiveInputInfo, error)
 }
 
+// TabFocuser is an optional Inspector capability that asks the OS/browser UI directly
+// to switch the active tab and raise its window when CDP select_page alone leaves the tab hidden.
+type TabFocuser interface {
+	FocusTab(ctx context.Context, targetURL, targetTitle string) error
+}
+
 // MCPInspector talks to a local chrome-devtools-mcp Streamable HTTP endpoint (e.g. 127.0.0.1:9225/mcp).
 type MCPInspector struct {
-	URL    string
-	Client *http.Client
+	URL         string
+	BearerToken string
+	Client      *http.Client
 
 	mu        sync.Mutex
 	sessionID string
@@ -64,10 +77,25 @@ type MCPInspector struct {
 	seq       atomic.Int64
 }
 
+func defaultCDPMuxToken() string {
+	if tok := strings.TrimSpace(os.Getenv("LANDLINE_CDP_MUX_TOKEN")); tok != "" {
+		return tok
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if b, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "chrome-devtools-mux", "token")); err == nil {
+			if tok := strings.TrimSpace(string(b)); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
+}
+
 func NewMCPInspector(url string) *MCPInspector {
 	return &MCPInspector{
-		URL:    strings.TrimSpace(url),
-		Client: &http.Client{Timeout: 12 * time.Second},
+		URL:         strings.TrimSpace(url),
+		BearerToken: defaultCDPMuxToken(),
+		Client:      &http.Client{Timeout: 12 * time.Second},
 	}
 }
 
@@ -91,6 +119,9 @@ func (m *MCPInspector) rpc(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if tok := strings.TrimSpace(m.BearerToken); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	m.mu.Lock()
 	sid := m.sessionID
 	m.mu.Unlock()
@@ -196,6 +227,66 @@ func (m *MCPInspector) SelectPage(ctx context.Context, pageID int) error {
 		"bringToFront": true,
 	})
 	return err
+}
+
+// FocusTab activates the matching Google Chrome tab and raises its window on macOS.
+// Arguments are passed via argv so untrusted page titles or URLs are never interpolated into AppleScript.
+func (m *MCPInspector) FocusTab(ctx context.Context, targetURL, targetTitle string) error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	targetURL = strings.TrimSpace(targetURL)
+	targetTitle = strings.TrimSpace(targetTitle)
+	if targetURL == "" && targetTitle == "" {
+		return nil
+	}
+	const script = `on run argv
+	set targetURL to item 1 of argv
+	set targetTitle to item 2 of argv
+	tell application "Google Chrome"
+		repeat with w in every window
+			set ti to 1
+			repeat with t in every tab of w
+				set u to ""
+				try
+					set u to URL of t
+				end try
+				if targetURL is not "" and u is targetURL then
+					set active tab index of w to ti
+					set index of w to 1
+					activate
+					return "url"
+				end if
+				set ti to ti + 1
+			end repeat
+		end repeat
+		if targetTitle is not "" then
+			repeat with w in every window
+				set ti to 1
+				repeat with t in every tab of w
+					set tt to ""
+					try
+						set tt to title of t
+					end try
+					if tt contains targetTitle or targetTitle contains tt then
+						if tt is not "" then
+							set active tab index of w to ti
+							set index of w to 1
+							activate
+							return "title"
+						end if
+					end if
+					set ti to ti + 1
+				end repeat
+			end repeat
+		end if
+	end tell
+	return "not_found"
+end run`
+	fctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(fctx, "osascript", "-e", script, "--", targetURL, targetTitle)
+	return cmd.Run()
 }
 
 func (m *MCPInspector) InspectPage(ctx context.Context, pageID int, selector string, padding int, doneSelector string) (*PageInfo, error) {
@@ -345,7 +436,9 @@ func (m *MCPInspector) InspectPage(ctx context.Context, pageID int, selector str
 			rect,
 			activeInput,
 			pagePrefersNumeric,
-			solved
+			solved,
+			hidden: document.visibilityState !== 'visible',
+			hasFocus: typeof document.hasFocus === 'function' ? document.hasFocus() : false
 		};
 	}`, string(selJSON), string(doneJSON), padding)
 
